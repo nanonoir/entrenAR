@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { ConflictException, Injectable, NotFoundException } from "@nestjs/common";
+import { ConflictException, Injectable, NotFoundException, Optional } from "@nestjs/common";
+import { ConfigService } from "@nestjs/config";
+import type { AppConfig } from "../../config/app.config";
+import { isShowcaseMode } from "../../config/showcase.policy";
 import { ERROR_CODE } from "../../common/errors/api-error.response";
 import { calculateManualSale } from "./manual-sale.calculation";
 import { Prisma } from "../../generated/prisma/client";
@@ -21,6 +24,7 @@ export class SalesService {
   constructor(
     private readonly salesRepository: SalesRepository,
     private readonly inventoryRepository: InventoryRepository,
+    @Optional() private readonly config?: ConfigService<AppConfig, true>,
   ) {}
   async list(query: SalesListQuery): Promise<SalesPageDto> { const page = await this.salesRepository.list(query); return { items: page.items.map(toAdminSaleSummaryDto), limit: query.limit, page: query.page, total: page.total }; }
   async listRiskAlerts(): Promise<{ items: PaymentRiskAlertDto[] }> { return { items: await this.salesRepository.listUnresolvedRiskAlerts() }; }
@@ -107,6 +111,9 @@ export class SalesService {
   }
 
   private async executeLifecycle(identifier: string, command: LifecycleCommand, actor?: SalesActor): Promise<AdminSaleDetailDto> {
+    if (command.type === SALE_COMMAND.SHIP && isShowcaseMode({ showcaseMode: this.config?.get("showcaseMode", { infer: true }) })) {
+      throw this.conflict("Shipping is disabled in showcase mode.");
+    }
     return this.salesRepository.transaction(async (transaction) => {
       let order = await this.orderOrThrow(transaction, identifier);
       if (isProviderManaged(order)) {

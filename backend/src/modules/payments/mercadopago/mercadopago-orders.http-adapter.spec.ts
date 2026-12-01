@@ -1,6 +1,7 @@
-import type { ConfigService } from "@nestjs/config";
+import { ConfigService } from "@nestjs/config";
 
-import type { AppConfig } from "../../../config/app.config";
+import { showcasePaymentsEnvironment } from "../../../config/__fixtures__/showcase-payments.fixture";
+import { loadAppConfig, type AppConfig } from "../../../config/app.config";
 import {
   canceledOrder,
   cardRejected402Body,
@@ -36,7 +37,7 @@ function jsonResponse(body: unknown, status = 200, headers: Record<string, strin
 
 function createAdapter(fetchMock: jest.Mock, configured = true) {
   const configService = {
-    get: jest.fn(() => (configured ? { accessToken: ACCESS_TOKEN, environment: "test", webhookSecret: "secret-value" } : undefined)),
+    get: jest.fn((key: string) => (configured && key === "mercadoPago" ? { accessToken: ACCESS_TOKEN, environment: "test", webhookSecret: "secret-value" } : undefined)),
   } as unknown as ConfigService<AppConfig, true>;
 
   return new MercadoPagoHttpOrdersAdapter(configService, fetchMock as unknown as typeof fetch);
@@ -55,6 +56,63 @@ async function catchError(promise: Promise<unknown>): Promise<MercadoPagoOrdersE
 describe("MercadoPagoHttpOrdersAdapter", () => {
   afterEach(() => {
     jest.useRealTimers();
+  });
+
+  describe("showcase provider boundary", () => {
+    const search = { externalReference: createRequest.externalReference, submittedAt: new Date() };
+
+    function showcaseAdapter(fetchMock: jest.Mock, overrides: Record<string, string | undefined> = {}) {
+      return new MercadoPagoHttpOrdersAdapter(
+        new ConfigService(loadAppConfig({ ...showcasePaymentsEnvironment, ...overrides })),
+        fetchMock as typeof fetch,
+      );
+    }
+
+    it.each([
+      ["a substituted token with the same prefix", { MERCADOPAGO_ACCESS_TOKEN: "APP_USR-not-the-pinned-token" }],
+      ["a missing pin", { MERCADOPAGO_SHOWCASE_ACCESS_TOKEN_SHA256: undefined }],
+      ["an implicit test environment", { MERCADOPAGO_ENVIRONMENT: undefined }],
+    ] as const)("never sends create or recovery requests with %s", async (_name, overrides) => {
+      const fetchMock = jest.fn();
+      const adapter = showcaseAdapter(fetchMock, overrides);
+      for (const call of [
+        () => adapter.createOrder(createRequest, "key"),
+        () => adapter.getOrder("order-id"),
+        () => adapter.searchOrders(search),
+      ]) {
+        const error = await catchError(call());
+        expect(error).toMatchObject({ category: "auth", outcomeUncertain: false, providerCode: "showcase_sandbox_not_verified" });
+        expect(error.message).not.toContain("APP_USR-");
+      }
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("allows recovery with a pinned token even when the public key no longer matches", async () => {
+      const fetchMock = jest.fn()
+        .mockResolvedValueOnce(jsonResponse(processedAccreditedOrder))
+        .mockResolvedValueOnce(jsonResponse({ data: [], paging: { total: 0 } }));
+      const adapter = showcaseAdapter(fetchMock, { MERCADOPAGO_SHOWCASE_PUBLIC_KEY: "APP_USR-different-public" });
+      await expect(adapter.createOrder(createRequest, "key")).rejects.toMatchObject({ providerCode: "showcase_sandbox_not_verified" });
+      expect(fetchMock).not.toHaveBeenCalled();
+      await expect(adapter.getOrder("order-id")).resolves.toMatchObject({ status: "processed" });
+      await expect(adapter.searchOrders(search)).resolves.toEqual([]);
+      expect(fetchMock.mock.calls.map(([, init]) => init.method)).toEqual(["GET", "GET"]);
+    });
+
+    it("sends a create with the exact pinned token and preserves uncertain outcomes", async () => {
+      const fetchMock = jest.fn().mockRejectedValue(new Error("network failure"));
+      await expect(showcaseAdapter(fetchMock).createOrder(createRequest, "retained-client-key")).rejects.toMatchObject({
+        category: "transient",
+        outcomeUncertain: true,
+      });
+      expect(fetchMock).toHaveBeenCalledWith(`${MERCADOPAGO_API_ORIGIN}/v1/orders`, expect.objectContaining({
+        method: "POST",
+        headers: expect.objectContaining({
+          Authorization: `Bearer ${showcasePaymentsEnvironment.MERCADOPAGO_ACCESS_TOKEN}`,
+          "X-Idempotency-Key": "retained-client-key",
+        }),
+      }));
+    });
   });
 
   describe("createOrder", () => {

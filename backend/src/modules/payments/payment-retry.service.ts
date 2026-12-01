@@ -1,7 +1,10 @@
 import { ConflictException, Injectable } from "@nestjs/common";
+import { ConfigService } from "@nestjs/config";
 import { createHash, randomUUID } from "node:crypto";
 
 import { ERROR_CODE } from "../../common/errors/api-error.response";
+import type { AppConfig } from "../../config/app.config";
+import { isShowcaseMode, showcaseAllowsNewCardPayments } from "../../config/showcase.policy";
 import {
   OrderStatus,
   PaymentAttemptStatus,
@@ -32,6 +35,7 @@ export class PaymentRetryService {
     private readonly status: PaymentStatusService,
     private readonly dispatcher: PaymentDispatchService,
     private readonly circuit: PaymentCircuitService,
+    private readonly config: ConfigService<AppConfig, true>,
   ) {}
 
   async retry(input: PaymentRetryInput): Promise<PaymentStatusView> {
@@ -57,6 +61,11 @@ export class PaymentRetryService {
       if (replay) {
         if (replay.requestHash !== requestHash) throw this.keyReused();
         return { attemptId: replay.id, created: false };
+      }
+
+      if (isShowcaseMode({ showcaseMode: this.config.get("showcaseMode", { infer: true }) })
+        && !showcaseAllowsNewCardPayments(this.config.get("mercadoPago", { infer: true }))) {
+        throw this.unavailable();
       }
 
       const latest = await transaction.paymentAttempt.findFirst({

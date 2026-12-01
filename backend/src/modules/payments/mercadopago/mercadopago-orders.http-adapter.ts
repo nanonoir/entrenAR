@@ -2,6 +2,7 @@ import { Inject, Injectable, Optional } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 
 import type { AppConfig, MercadoPagoConfig } from "../../../config/app.config";
+import { isShowcaseMode, showcaseAllowsNewCardPayments, showcaseHasPinnedAccessToken } from "../../../config/showcase.policy";
 import {
   MERCADOPAGO_ERROR_CATEGORY,
   MERCADOPAGO_MAX_SEARCH_LIMIT,
@@ -79,6 +80,15 @@ export class MercadoPagoHttpOrdersAdapter implements MercadoPagoOrdersPort {
     options: { body?: unknown; deviceId?: string; idempotencyKey?: string; uncertainOnFailure?: boolean },
   ): Promise<unknown> {
     const config = this.requireConfig();
+    const showcase = isShowcaseMode({ showcaseMode: this.configService.get("showcaseMode", { infer: true }) });
+    // Recovery reads can continue with the pinned token even when new submissions are disabled.
+    if (showcase && !(method === "GET" ? showcaseHasPinnedAccessToken(config) : showcaseAllowsNewCardPayments(config))) {
+      throw new MercadoPagoOrdersError("Mercado Pago Sandbox credentials are not verified for this showcase operation.", {
+        category: MERCADOPAGO_ERROR_CATEGORY.AUTH,
+        providerCode: "showcase_sandbox_not_verified",
+      });
+    }
+
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), MERCADOPAGO_REQUEST_TIMEOUT_MS);
     const uncertain = options.uncertainOnFailure ?? false;

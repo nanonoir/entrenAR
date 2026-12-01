@@ -16,6 +16,7 @@ import {
   toPaymentMethodProjection,
 } from "../commerce/commerce.mapper";
 import { CommerceRepository } from "../commerce/commerce.repository";
+import { isShowcaseMode, showcaseAllowsNewCardPayments } from "../../config/showcase.policy";
 import { PaymentCircuitService } from "../payments/payment-circuit.service";
 
 export interface CheckoutPaymentInput {
@@ -43,7 +44,13 @@ export class CheckoutPaymentRules {
 
   /** Card payments are offered only when the Mercado Pago integration is configured and its circuit is closed. */
   private mercadoPagoConfigured(): boolean {
-    return this.config?.get("mercadoPago", { infer: true }) !== undefined && !this.circuit?.isOpen();
+    const mercadoPago = this.config?.get("mercadoPago", { infer: true });
+    return mercadoPago !== undefined && !this.circuit?.isOpen()
+      && (!this.showcase() || showcaseAllowsNewCardPayments(mercadoPago));
+  }
+
+  private showcase(): boolean {
+    return isShowcaseMode({ showcaseMode: this.config?.get("showcaseMode", { infer: true }) });
   }
 
   async calculate(
@@ -98,7 +105,8 @@ export class CheckoutPaymentRules {
       const projection = toPaymentMethodProjection(record);
       if (!isPublicPaymentMethod(projection.id)) return [];
       if (projection.id === CHECKOUT_PAYMENT_METHOD.MERCADO_PAGO && !this.mercadoPagoConfigured()) return [];
-      if (projection.id === CHECKOUT_PAYMENT_METHOD.BANK_TRANSFER && !projection.bankConfig) return [];
+      if (projection.id === CHECKOUT_PAYMENT_METHOD.BANK_TRANSFER && (this.showcase() || !projection.bankConfig)) return [];
+      if (projection.id === CHECKOUT_PAYMENT_METHOD.STRIPE && this.showcase()) return [];
 
       const method: CheckoutPaymentMethodProjection = {
         acceptedMethods: projection.acceptedMethods,

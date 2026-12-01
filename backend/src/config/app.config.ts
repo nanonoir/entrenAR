@@ -19,6 +19,12 @@ export interface MercadoPagoConfig {
   accessToken: string;
   environment: MercadoPagoEnvironment;
   webhookSecret: string;
+  /** Independently pinned credentials; loaded only for an explicitly selected test environment. */
+  showcaseSandbox?: {
+    accessTokenSha256: string;
+    publicKey?: string | undefined;
+    publicKeySha256?: string | undefined;
+  };
 }
 
 export interface AppConfig {
@@ -41,6 +47,8 @@ export interface AppConfig {
   /** Periodic payment workers (inbox, expiry, reconciliation). Off under NODE_ENV=test and when PAYMENT_WORKERS_ENABLED=false. */
   paymentWorkersEnabled?: boolean;
   port: number;
+  /** Explicit showcase mode: independently pinned Sandbox card payments only; no transfers or shipping. */
+  showcaseMode?: boolean;
   throttleLimit: number;
   throttleTtlSeconds: number;
 }
@@ -101,15 +109,29 @@ const appConfigSchema = z.object({
     }).optional(),
   ),
   MERCADOPAGO_WEBHOOK_SECRET: optionalSecretSchema("MERCADOPAGO_WEBHOOK_SECRET"),
+  MERCADOPAGO_SHOWCASE_ACCESS_TOKEN_SHA256: z.string().trim().optional(),
+  MERCADOPAGO_SHOWCASE_PUBLIC_KEY: z.string().trim().optional(),
+  MERCADOPAGO_SHOWCASE_PUBLIC_KEY_SHA256: z.string().trim().optional(),
   NODE_ENV: z.enum([NODE_ENV.DEVELOPMENT, NODE_ENV.PRODUCTION, NODE_ENV.TEST]).default(NODE_ENV.DEVELOPMENT),
   PAYMENT_WORKERS_ENABLED: z.preprocess(
     (value) => typeof value === "string" && value.trim() === "" ? undefined : value,
     z.enum(["true", "false"], { error: "PAYMENT_WORKERS_ENABLED must be true or false." }).optional(),
   ),
   PORT: z.coerce.number().int().min(1).max(65_535).default(3001),
+  SHOWCASE_MODE: z.preprocess(
+    (value) => typeof value === "string" && value.trim() === "" ? undefined : value,
+    z.enum(["true", "false"], { error: "SHOWCASE_MODE must be true or false." }).optional(),
+  ),
   THROTTLE_LIMIT: z.coerce.number().int().min(1).max(1_000).default(100),
   THROTTLE_TTL_SECONDS: z.coerce.number().int().min(1).max(3_600).default(60),
 }, { error: "Invalid backend environment configuration." }).superRefine((environment, context) => {
+  if (environment.SHOWCASE_MODE === "true" && environment.MERCADOPAGO_ENVIRONMENT === MERCADOPAGO_ENVIRONMENT.PRODUCTION) {
+    context.addIssue({
+      code: "custom",
+      message: "MERCADOPAGO_ENVIRONMENT=production is not allowed when SHOWCASE_MODE=true.",
+      path: ["MERCADOPAGO_ENVIRONMENT"],
+    });
+  }
   const hasCredentials = environment.MERCADOPAGO_ACCESS_TOKEN !== undefined && environment.MERCADOPAGO_WEBHOOK_SECRET !== undefined;
   const configured = [
     environment.MERCADOPAGO_ACCESS_TOKEN,
@@ -145,6 +167,11 @@ export function loadAppConfig(environment: EnvironmentVariables = process.env): 
   }
 
   const parsed = result.data;
+  const accessTokenSha256 = parsed.MERCADOPAGO_SHOWCASE_ACCESS_TOKEN_SHA256;
+  const publicKey = parsed.MERCADOPAGO_SHOWCASE_PUBLIC_KEY;
+  const publicKeySha256 = parsed.MERCADOPAGO_SHOWCASE_PUBLIC_KEY_SHA256;
+  const showcaseSandbox = parsed.SHOWCASE_MODE === "true" && parsed.MERCADOPAGO_ENVIRONMENT === MERCADOPAGO_ENVIRONMENT.TEST
+    && accessTokenSha256 ? { accessTokenSha256, publicKey, publicKeySha256 } : undefined;
   const corsOrigins = uniqueOrigins([
     ...(parsed.CORS_ORIGINS ?? []),
     ...(parsed.FRONTEND_URL ? [normalizeOrigin(parsed.FRONTEND_URL)] : []),
@@ -170,6 +197,7 @@ export function loadAppConfig(environment: EnvironmentVariables = process.env): 
             accessToken: parsed.MERCADOPAGO_ACCESS_TOKEN,
             environment: parsed.MERCADOPAGO_ENVIRONMENT ?? MERCADOPAGO_ENVIRONMENT.TEST,
             webhookSecret: parsed.MERCADOPAGO_WEBHOOK_SECRET,
+            ...(showcaseSandbox ? { showcaseSandbox } : {}),
           },
         }
       : {}),
@@ -177,6 +205,7 @@ export function loadAppConfig(environment: EnvironmentVariables = process.env): 
     nodeEnv: parsed.NODE_ENV,
     paymentWorkersEnabled: parsed.PAYMENT_WORKERS_ENABLED !== "false" && parsed.NODE_ENV !== NODE_ENV.TEST,
     port: parsed.PORT,
+    showcaseMode: parsed.SHOWCASE_MODE === "true",
     throttleLimit: parsed.THROTTLE_LIMIT,
     throttleTtlSeconds: parsed.THROTTLE_TTL_SECONDS,
   };
