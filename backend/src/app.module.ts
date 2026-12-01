@@ -5,8 +5,10 @@ import { ScheduleModule } from "@nestjs/schedule";
 import { ThrottlerGuard, ThrottlerModule } from "@nestjs/throttler";
 
 import { AppConfig, validateEnvironment } from "./config/app.config";
+import { readCrmAdminIdentity } from "./common/auth/demo-access";
 import { JwtAuthenticationGuard } from "./common/auth/jwt-authentication.guard";
 import { HttpExceptionFilter } from "./common/filters/http-exception.filter";
+import { DemoAccessGuard } from "./common/guards/demo-access.guard";
 import { RolesGuard } from "./common/guards/roles.guard";
 import { LoggingInterceptor } from "./common/interceptors/logging.interceptor";
 import { PrismaModule } from "./common/prisma/prisma.module";
@@ -34,7 +36,10 @@ import { ShowcaseResetModule } from "./modules/showcase-reset/showcase-reset.mod
     ConfigModule.forRoot({
       cache: true,
       isGlobal: true,
-      validate: validateEnvironment,
+      validate: (environment) => ({
+        ...validateEnvironment(environment),
+        crmAdminIdentity: readCrmAdminIdentity(environment),
+      }),
     }),
     ThrottlerModule.forRootAsync({
       inject: [ConfigService],
@@ -78,6 +83,10 @@ import { ShowcaseResetModule } from "./modules/showcase-reset/showcase-reset.mod
     {
       provide: APP_GUARD,
       useClass: RolesGuard,
+    },
+    {
+      provide: APP_GUARD,
+      useClass: DemoAccessGuard,
     },
     {
       provide: APP_FILTER,

@@ -14,6 +14,7 @@ import {
 import type { Request, Response } from "express";
 
 import type { AccessTokenPayload } from "../../common/auth/jwt-authentication.guard";
+import { DemoRead } from "../../common/auth/demo-access";
 import { Public } from "../../common/auth/public.decorator";
 import { ApiErrorResponseDto } from "../../common/errors/api-error-response.dto";
 import { ZodValidationPipe } from "../../common/pipes/zod-validation.pipe";
@@ -162,6 +163,7 @@ export class AuthController {
   }
 
   @Get("me")
+  @DemoRead()
   @ApiOperation({ summary: "Get the current authenticated user" })
   @ApiBearerAuth("access-token")
   @ApiOkResponse({ description: "Authenticated user.", type: AuthUserDto })

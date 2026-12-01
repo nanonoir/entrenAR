@@ -293,8 +293,10 @@ function createConfig(): ConfigService<AppConfig, true> {
     jwtRefreshSecret: `integration-refresh-secret-${randomUUID()}`,
     jwtRefreshTtlSeconds: 2_592_000,
     nodeEnv: "test" as const,
+    showcaseMode: false,
   };
   return {
+    get: (key: keyof typeof values) => values[key],
     getOrThrow: (key: keyof typeof values) => values[key],
   } as unknown as ConfigService<AppConfig, true>;
 }

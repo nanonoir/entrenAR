@@ -6,6 +6,7 @@ import { Reflector } from "@nestjs/core";
 import type { ExecutionContext } from "@nestjs/common";
 
 import type { AppConfig } from "../../config/app.config";
+import type { CrmAuthConfig } from "../../common/auth/demo-access";
 import { NODE_ENV } from "../../config/app.config";
 import { ERROR_CODE } from "../../common/errors/api-error.response";
 import { ROLE, RolesGuard } from "../../common/guards/roles.guard";
@@ -28,8 +29,73 @@ const ADMIN_USER: AuthUser = {
 };
 
 const REPLACEMENT_PASSWORD = "ReplacementPassword123!";
+const DEMO_IDENTITY = { ownerEmail: "owner@entrenar.test", demoEmails: ADMIN_USER.email.toUpperCase() };
 
 describe("auth.service", () => {
+  it("stamps demo admin access from the server allowlist and blocks demo password recovery", async () => {
+    const harness = createHarness(NODE_ENV.TEST, true, DEMO_IDENTITY);
+    harness.users.findByEmail.mockResolvedValue(ADMIN_USER);
+    harness.users.verifyPassword.mockResolvedValue(true);
+
+    await harness.service.loginAdmin(ADMIN_USER.email, "correct-password");
+    expect(harness.jwt.signAsync).toHaveBeenCalledWith(
+      { adminAccess: "demo", role: ROLE.ADMIN, sessionType: RefreshSessionType.ADMIN, userId: ADMIN_USER.id },
+      { expiresIn: 900 },
+    );
+
+    await expect(harness.service.forgotPassword(ADMIN_USER.email)).resolves.toEqual({ ok: true });
+    expect(harness.prisma.passwordResetToken.create).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    undefined,
+    { ownerEmail: ADMIN_USER.email, demoEmails: ADMIN_USER.email },
+    { ownerEmail: "owner@entrenar.test", demoEmails: "somebody@entrenar.test" },
+  ])("does not issue admin sessions for invalid config or an unknown admin (%j)", async (identity) => {
+    const harness = createHarness(NODE_ENV.TEST, true, identity);
+    harness.users.findByEmail.mockResolvedValue(ADMIN_USER);
+    harness.users.verifyPassword.mockResolvedValue(true);
+    harness.prisma.refreshToken.findUnique.mockResolvedValue({
+      user: ADMIN_USER, sessionType: RefreshSessionType.ADMIN, expiresAt: new Date(Date.now() + 60_000),
+    });
+
+    await expect(harness.service.loginAdmin(ADMIN_USER.email, "correct-password")).rejects.toBeInstanceOf(UnauthorizedException);
+    await expect(harness.service.refresh("existing-token", RefreshSessionType.ADMIN)).rejects.toBeInstanceOf(UnauthorizedException);
+    expect(harness.jwt.signAsync).not.toHaveBeenCalled();
+    expect(harness.prisma.refreshToken.create).not.toHaveBeenCalled();
+    expect(harness.prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it("checks current role at refresh and issues only a demo token for an eligible demo account", async () => {
+    const harness = createHarness(NODE_ENV.TEST, true, DEMO_IDENTITY);
+    const token = {
+      id: "admin-refresh", userId: ADMIN_USER.id, user: ADMIN_USER,
+      sessionType: RefreshSessionType.ADMIN, expiresAt: new Date(Date.now() + 60_000),
+    };
+    harness.prisma.refreshToken.findUnique.mockResolvedValueOnce({ ...token, user: { ...ADMIN_USER, role: ROLE.CUSTOMER } })
+      .mockResolvedValueOnce(token);
+    await expect(harness.service.refresh("existing-token", RefreshSessionType.ADMIN)).rejects.toBeInstanceOf(UnauthorizedException);
+    await expect(harness.service.refresh("existing-token", RefreshSessionType.ADMIN)).resolves.toHaveProperty("accessToken");
+    expect(harness.jwt.signAsync).toHaveBeenCalledTimes(1);
+    expect(harness.jwt.signAsync).toHaveBeenCalledWith(expect.objectContaining({ adminAccess: "demo" }), { expiresIn: 900 });
+  });
+
+  it("rejects a pre-existing valid reset token and direct password changes for a demo identity", async () => {
+    const harness = createHarness(NODE_ENV.TEST, true, DEMO_IDENTITY);
+    harness.prisma.passwordResetToken.findUnique.mockResolvedValue({
+      id: "old-token", userId: ADMIN_USER.id, user: ADMIN_USER, usedAt: null, expiresAt: new Date(Date.now() + 60_000),
+    });
+    harness.users.findById.mockResolvedValue(ADMIN_USER);
+    harness.users.verifyPassword.mockResolvedValue(true);
+
+    await expect(harness.service.resetPassword("existing-reset-token", REPLACEMENT_PASSWORD))
+      .rejects.toMatchObject({ response: { code: ERROR_CODE.INVALID_RESET_TOKEN }, status: 400 });
+    await expect(harness.service.changePassword(ADMIN_USER.id, "CurrentPassword123!", REPLACEMENT_PASSWORD))
+      .rejects.toBeInstanceOf(UnauthorizedException);
+    expect(harness.users.hashPassword).not.toHaveBeenCalled();
+    expect(harness.prisma.$transaction).not.toHaveBeenCalled();
+  });
+
   it("issues a short-lived access token and persists a refresh token on successful login", async () => {
     const harness = createHarness();
     harness.users.findByEmail.mockResolvedValue(ADMIN_USER);
@@ -39,7 +105,7 @@ describe("auth.service", () => {
 
     expect(harness.users.verifyPassword).toHaveBeenCalledWith("correct-password", ADMIN_USER.passwordHash);
     expect(harness.jwt.signAsync).toHaveBeenCalledWith(
-      { role: ROLE.ADMIN, sessionType: RefreshSessionType.ADMIN, userId: ADMIN_USER.id },
+      { adminAccess: "owner", role: ROLE.ADMIN, sessionType: RefreshSessionType.ADMIN, userId: ADMIN_USER.id },
        { expiresIn: 900 },
     );
     expect(harness.prisma.refreshToken.create).toHaveBeenCalledWith(expect.objectContaining({
@@ -280,6 +346,7 @@ describe("auth.service", () => {
       id: "password-reset-token-id",
       tokenHash: "stored-reset-hash",
       usedAt: null as Date | null,
+      user: ADMIN_USER,
       userId: ADMIN_USER.id,
     };
     harness.prisma.passwordResetToken.findUnique.mockResolvedValue(storedToken);
@@ -288,7 +355,10 @@ describe("auth.service", () => {
     await expect(harness.service.resetPassword(rawToken, REPLACEMENT_PASSWORD)).resolves.toEqual({ ok: true });
 
     const lookup = harness.prisma.passwordResetToken.findUnique.mock.calls[0]![0];
-    expect(lookup).toEqual({ where: { tokenHash: expect.any(String) } });
+    expect(lookup).toEqual({
+      include: { user: { select: { email: true, role: true } } },
+      where: { tokenHash: expect.any(String) },
+    });
     expect(lookup.where.tokenHash).not.toBe(rawToken);
     expect(harness.transaction.passwordResetToken.updateMany).toHaveBeenCalledWith({
       data: { usedAt: expect.any(Date) },
@@ -315,6 +385,7 @@ describe("auth.service", () => {
       id: "expired-reset-token-id",
       tokenHash: "expired-reset-hash",
       usedAt: null,
+      user: ADMIN_USER,
       userId: ADMIN_USER.id,
     });
 
@@ -337,6 +408,7 @@ describe("auth.service", () => {
       id: "consumed-reset-token-id",
       tokenHash: "consumed-reset-hash",
       usedAt: new Date(Date.now() - 1_000),
+      user: ADMIN_USER,
       userId: ADMIN_USER.id,
     });
 
@@ -359,6 +431,7 @@ describe("auth.service", () => {
       id: "raced-reset-token-id",
       tokenHash: "raced-reset-hash",
       usedAt: null,
+      user: ADMIN_USER,
       userId: ADMIN_USER.id,
     });
     harness.users.hashPassword.mockResolvedValue("raced-password-hash");
@@ -374,6 +447,7 @@ describe("auth.service", () => {
 
     expect(harness.transaction.user.update).not.toHaveBeenCalled();
     expect(harness.transaction.refreshToken.updateMany).not.toHaveBeenCalled();
+    expect(harness.transaction.passwordResetToken.updateMany).toHaveBeenCalledTimes(1);
   });
 
   it("makes refresh-cookie security environment-aware and aligns its lifetime with the refresh TTL", () => {
@@ -411,7 +485,7 @@ describe("auth.service", () => {
       expiresAt: new Date(Date.now() + 60_000),
       id: "refresh-token-id",
       revokedAt: null as Date | null,
-      user: ADMIN_USER,
+      user: { ...ADMIN_USER, role: ROLE.CUSTOMER },
       userId: ADMIN_USER.id,
     };
     harness.prisma.refreshToken.findUnique.mockResolvedValue(storedToken);
@@ -448,7 +522,7 @@ describe("auth.service", () => {
   });
 });
 
-function createHarness(nodeEnv: AppConfig["nodeEnv"] = NODE_ENV.TEST): AuthHarness {
+function createHarness(nodeEnv: AppConfig["nodeEnv"] = NODE_ENV.TEST, showcaseMode = false, crmAdminIdentity?: CrmAuthConfig["crmAdminIdentity"]): AuthHarness {
   const users = {
     createCustomer: jest.fn(),
     findByEmail: jest.fn(),
@@ -501,6 +575,7 @@ function createHarness(nodeEnv: AppConfig["nodeEnv"] = NODE_ENV.TEST): AuthHarne
     signAsync: jest.fn().mockResolvedValue("signed-access-token"),
   };
   const config = {
+    get: (key: string) => key === "showcaseMode" ? showcaseMode : key === "crmAdminIdentity" ? crmAdminIdentity : undefined,
     getOrThrow: jest.fn((key: keyof AppConfig) => {
       const values: Pick<AppConfig, "jwtAccessTtlSeconds" | "jwtAdminAccessTtlSeconds" | "jwtAdminRefreshTtlSeconds" | "jwtRefreshSecret" | "jwtRefreshTtlSeconds" | "refreshConcurrencyToleranceSeconds"> & { nodeEnv: AppConfig["nodeEnv"] } = {
         jwtAccessTtlSeconds: 900,
@@ -520,7 +595,7 @@ function createHarness(nodeEnv: AppConfig["nodeEnv"] = NODE_ENV.TEST): AuthHarne
     jwt,
     prisma,
     service: new AuthService(
-      config as unknown as ConfigService<AppConfig, true>,
+      config as unknown as ConfigService<CrmAuthConfig, true>,
       jwt as unknown as JwtService,
       prisma as unknown as PrismaService,
       users as unknown as UsersService,

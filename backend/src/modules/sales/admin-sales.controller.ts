@@ -3,6 +3,7 @@ import { ApiBearerAuth, ApiBody, ApiCreatedResponse, ApiForbiddenResponse, ApiNo
 import type { Request } from "express";
 
 import { JwtAuthGuard, type AccessTokenPayload } from "../../common/auth/jwt-authentication.guard";
+import { ADMIN_ACCESS, DemoRead } from "../../common/auth/demo-access";
 import { ApiErrorResponseDto } from "../../common/errors/api-error-response.dto";
 import { RolesGuard } from "../../common/guards/roles.guard";
 import { ZodValidationPipe } from "../../common/pipes/zod-validation.pipe";
@@ -12,6 +13,7 @@ import { PaymentUnknownResolutionService } from "../payments/payment-unknown-res
 import { AddSaleNoteRequestDto, AdminPaymentRiskAlertListResponseDto, AdminSaleDetailResponseDto, AdminSaleListResponseDto, CancelSaleRequestDto, ConvertOrderToSaleRequestDto, CreateManualSaleRequestDto, ShipSaleRequestDto } from "./dto/sales-openapi.dto";
 import { addSaleNoteSchema, archiveSaleSchema, cancelSaleSchema, confirmSaleSchema, convertOrderToSaleSchema, createManualSaleSchema, deliverSaleSchema, packSaleSchema, reopenSaleSchema, salesIdentifierSchema, salesListQuerySchema, shipSaleSchema, unarchiveSaleSchema, unpackSaleSchema, type AddSaleNote, type CancelSale, type ConvertOrderToSale, type CreateManualSale, type SalesListQuery, type ShipSale } from "./sales.schemas";
 import { SalesService } from "./sales.service";
+import { SalesRepository } from "./sales.repository";
 
 interface RequestWithAuthenticatedUser extends Request { user: AccessTokenPayload; }
 
@@ -27,12 +29,16 @@ export class AdminSalesController {
   constructor(
     private readonly salesService: SalesService,
     private readonly unknownResolution: PaymentUnknownResolutionService,
+    private readonly salesRepository: SalesRepository,
   ) {}
 
   @Get()
+  @DemoRead()
   @ApiOperation({ summary: "List sales for administration" })
   @ApiOkResponse({ type: AdminSaleListResponseDto })
-  list(@Query(new ZodValidationPipe(salesListQuerySchema)) query: SalesListQuery) { return this.salesService.list(query); }
+  list(@Query(new ZodValidationPipe(salesListQuerySchema)) query: SalesListQuery, @Req() request: RequestWithAuthenticatedUser) {
+    return request.user.adminAccess === ADMIN_ACCESS.OWNER ? this.salesService.list(query) : this.salesRepository.listDemo(query);
+  }
 
   @Get("payment-risk-alerts")
   @ApiOperation({ summary: "List unresolved Mercado Pago fraud/chargeback alerts that are not tied to an order" })
