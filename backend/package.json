@@ -10,6 +10,7 @@
     "start:prod": "node dist/main",
     "db:generate": "prisma generate",
     "db:migrate:dev": "prisma migrate dev --config ./prisma.config.ts --schema ./prisma/schema.prisma",
+    "db:migrate:deploy": "node dist/src/config/migrate-deploy.main.js",
     "seed": "prisma db seed",
     "seed:crm-showcase": "node dist/src/modules/crm-showcase/crm-showcase.main.js",
     "showcase:reset": "node dist/src/modules/showcase-reset/showcase-reset.command.js",
