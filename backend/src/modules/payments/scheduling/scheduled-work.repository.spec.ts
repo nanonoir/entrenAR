@@ -17,6 +17,32 @@ const CLAIM: ScheduledWorkClaim = {
 };
 
 describe("ScheduledWorkRepository", () => {
+  const request = { deadline: DEADLINE, kind: "expire" as const, subjectKey: "order-1" };
+  const pending = { deadline: DEADLINE, generation: 1, id: CLAIM.id, kind: "EXPIRE" };
+  const invocation = { ...pending, kind: "expire" };
+
+  it("creates a preadmission row without updating on conflict", async () => {
+    const { queryRaw, repository, sqlOf } = harness([pending]);
+
+    await expect(repository.createOrReadForAdmission(request)).resolves.toEqual(invocation);
+    expect(queryRaw).toHaveBeenCalledTimes(1);
+    expect(sqlOf().sql).toContain('ON CONFLICT ("kind", "subjectKey") DO NOTHING');
+  });
+
+  it.each([[[pending], invocation], [[], null]] as const)(
+    "reads a preadmission conflict in a separate statement, reusing only a matching pending row (%j)",
+    async (rows, expected) => {
+      const { queryRaw, repository, sqlOf } = harness();
+      queryRaw.mockResolvedValueOnce([]).mockResolvedValueOnce(rows);
+
+      await expect(repository.createOrReadForAdmission(request)).resolves.toEqual(expected);
+      expect(queryRaw).toHaveBeenCalledTimes(2);
+      expect(sqlOf(1).sql).toContain('AND "deadline" = ');
+      expect(sqlOf(1).sql).toContain(`AND "status" = 'PENDING'`);
+      expect(sqlOf(1).values).toEqual(["EXPIRE", "order-1", DEADLINE.toISOString()]);
+    },
+  );
+
   it("schedules through the caller's transaction with an opaque id and maps the kind", async () => {
     const tx = { $queryRaw: jest.fn().mockResolvedValue([{ deadline: DEADLINE, generation: 1, id: "abcDEF0123456789_-xyz", kind: "EXPIRE" }]) };
     const { queryRaw, repository } = harness();

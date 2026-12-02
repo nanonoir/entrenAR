@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
 
 import { PrismaService } from "../src/common/prisma/prisma.service";
+import { PaymentsTransaction } from "../src/modules/payments/payments-transaction";
+import { PaymentSchedulingAdmission } from "../src/modules/payments/scheduling/payment-scheduling-admission";
 import {
+  SCHEDULED_WORK_ADMISSION_MIN_LEAD_MS,
   SCHEDULED_WORK_LEASE_SECONDS,
   ScheduledWorkRepository,
   type ScheduledWorkClaim,
@@ -27,17 +30,143 @@ describe("Scheduled work leases (PostgreSQL integration)", () => {
     }
   });
 
-  async function scheduleDue() {
+  async function requestFromNow(leadMs: number) {
     const [clock] = await prisma.$queryRaw<Array<{ deadline: Date }>>`
-      SELECT (clock_timestamp() AT TIME ZONE 'UTC') - interval '1 second' AS "deadline"
+      SELECT (clock_timestamp() AT TIME ZONE 'UTC') + (${leadMs} * interval '1 millisecond') AS "deadline"
     `;
     if (!clock) throw new Error("Expected the database clock");
-    const subjectKey = randomUUID();
-    const work = await repository.schedule(prisma, { deadline: clock.deadline, kind: "expire", subjectKey });
-    ids.push(work.id);
-    expect(work.deadline.getTime()).toBe(clock.deadline.getTime());
-    return { ...work, subjectKey };
+    return { deadline: clock.deadline, kind: "expire" as const, subjectKey: randomUUID() };
   }
+
+  async function scheduleFromNow(leadMs: number) {
+    const request = await requestFromNow(leadMs);
+    const work = await repository.schedule(prisma, request);
+    ids.push(work.id);
+    expect(work.deadline.getTime()).toBe(request.deadline.getTime());
+    return { ...work, subjectKey: request.subjectKey };
+  }
+
+  const scheduleDue = () => scheduleFromNow(-1_000);
+
+  it.each([
+    ["past due", -1_000, false],
+    ["too close", SCHEDULED_WORK_ADMISSION_MIN_LEAD_MS - 1_000, false],
+    ["far enough ahead", SCHEDULED_WORK_ADMISSION_MIN_LEAD_MS + 30_000, true],
+  ] as const)("admits only a published generation with enough DB lead time (%s)", async (_name, leadMs, admitted) => {
+    const work = await scheduleFromNow(leadMs);
+    const transaction = new PaymentsTransaction(prisma);
+    const lockPublished = () => transaction.run((tx) => repository.lockPublished(tx, work));
+
+    await expect(lockPublished()).resolves.toBe(false);
+    expect(await repository.markPublished(work)).toBe(true);
+    await expect(lockPublished()).resolves.toBe(admitted);
+  });
+
+  it("rejects an admission whose lead time ran out behind a lock-only blocker", async () => {
+    const work = await scheduleFromNow(SCHEDULED_WORK_ADMISSION_MIN_LEAD_MS + 1_500);
+    expect(await repository.markPublished(work)).toBe(true);
+    const transaction = new PaymentsTransaction(prisma);
+    let cut: Promise<boolean> | undefined;
+
+    try {
+      await prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT "id" FROM "ScheduledWork" WHERE "id" = ${work.id} FOR UPDATE`;
+        cut = transaction.run((tx) => repository.lockPublished(tx, work));
+        const [lock] = await tx.$queryRaw<Array<{ blocked: boolean }>>`
+          WITH sleeper AS MATERIALIZED (
+            SELECT pg_sleep_until(("deadline" AT TIME ZONE 'UTC')
+              - (${SCHEDULED_WORK_ADMISSION_MIN_LEAD_MS} * interval '1 millisecond') + interval '20 milliseconds')
+            FROM "ScheduledWork" WHERE "id" = ${work.id}
+          )
+          SELECT EXISTS (
+            SELECT 1 FROM pg_locks
+            WHERE locktype = 'transactionid' AND NOT granted
+              AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
+          ) AS "blocked" FROM sleeper
+        `;
+        expect(lock?.blocked).toBe(true);
+      });
+    } finally {
+      await expect(cut).resolves.toBe(false);
+    }
+  });
+
+  it("keeps the obligation when a competing preadmission fails or the business transaction rolls back", async () => {
+    const work = await scheduleFromNow(SCHEDULED_WORK_ADMISSION_MIN_LEAD_MS + 30_000);
+    const transaction = new PaymentsTransaction(prisma);
+    const deps = { required: true, store: repository };
+    const winner = new PaymentSchedulingAdmission({
+      ...deps, publisher: { publishInvocation: (invocation) => repository.markPublished(invocation) },
+    });
+    const loser = new PaymentSchedulingAdmission({
+      ...deps, publisher: { publishInvocation: async () => {
+        // Both contenders scheduled the same generation; the other publisher succeeds first.
+        ticket = await winner.preadmit(work);
+        return false;
+      } },
+    });
+    let ticket: Awaited<ReturnType<PaymentSchedulingAdmission["preadmit"]>> = null;
+
+    await expect(loser.preadmit(work)).rejects.toMatchObject({ response: { code: "PAYMENT_METHOD_UNAVAILABLE" } });
+    const { subjectKey: _subjectKey, ...invocation } = work;
+    expect(ticket).toEqual({ invocation });
+    const rollback = new Error("business rollback");
+    await expect(transaction.run(async (tx) => {
+      await winner.assertCut(tx, ticket);
+      throw rollback;
+    })).rejects.toThrow(rollback);
+    await expect(transaction.run((tx) => winner.assertCut(tx, ticket))).resolves.toBeUndefined();
+  });
+
+  it.each([
+    ["matching", 0, 2],
+    ["conflicting", 1_000, 1],
+  ] as const)("parallel first preadmissions keep just one generation with %s deadlines", async (_name, offsetMs, acceptedCount) => {
+    const first = await requestFromNow(SCHEDULED_WORK_ADMISSION_MIN_LEAD_MS + 30_000);
+    const second = { ...first, deadline: new Date(first.deadline.getTime() + offsetMs) };
+    const publishInvocation = jest.fn(async (invocation: Parameters<typeof repository.markPublished>[0]) => {
+      await repository.markPublished(invocation);
+      return true;
+    });
+    const admission = new PaymentSchedulingAdmission({ required: true, store: repository, publisher: { publishInvocation } });
+    const results = await Promise.allSettled([admission.preadmit(first), admission.preadmit(second)]);
+    const rows = await prisma.scheduledWork.findMany({ where: { subjectKey: first.subjectKey } });
+    ids.push(...rows.map((row) => row.id));
+
+    expect(rows).toHaveLength(1);
+    const [row] = rows;
+    expect(row).toMatchObject({ generation: 1, publishedGeneration: 1, leaseFence: 0, status: "PENDING" });
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(acceptedCount);
+    expect(publishInvocation).toHaveBeenCalledTimes(acceptedCount);
+    const transaction = new PaymentsTransaction(prisma);
+    for (const [index, result] of results.entries()) {
+      const deadline = index === 0 ? first.deadline : second.deadline;
+      if (result.status === "fulfilled") {
+        expect(result.value).toEqual({ invocation: { deadline, generation: 1, id: row?.id, kind: first.kind } });
+        expect(row?.deadline).toEqual(deadline);
+        await expect(transaction.run((tx) => admission.assertCut(tx, result.value))).resolves.toBeUndefined();
+      } else {
+        expect(result.reason).toMatchObject({ response: { code: "PAYMENT_METHOD_UNAVAILABLE" } });
+        expect(row?.deadline).not.toEqual(deadline);
+      }
+    }
+  });
+
+  it("does not reuse a claimed or completed row even at the same deadline", async () => {
+    const work = await scheduleDue();
+    const claim = await repository.claim(work);
+    if (!claim) throw new Error("Expected a claim");
+    const readRow = () => prisma.scheduledWork.findUniqueOrThrow({ where: { id: work.id } });
+
+    const claimedRow = await readRow();
+    await expect(repository.createOrReadForAdmission(work)).resolves.toBeNull();
+    await expect(readRow()).resolves.toEqual(claimedRow);
+
+    expect(await repository.complete(claim)).toBe(true);
+    const completedRow = await readRow();
+    await expect(repository.createOrReadForAdmission(work)).resolves.toBeNull();
+    await expect(readRow()).resolves.toEqual(completedRow);
+  });
 
   it.each([
     ["complete", (r: ScheduledWorkRepository, c: ScheduledWorkClaim) => r.complete(c)],

@@ -1,12 +1,16 @@
 import { Injectable } from "@nestjs/common";
 import { randomBytes } from "node:crypto";
 
+import { MUTATION_GATE_TRANSACTION_TIMEOUT_MS } from "../../../common/prisma/mutation-gate";
 import { PrismaService } from "../../../common/prisma/prisma.service";
 import { Prisma } from "../../../generated/prisma/client";
 import type { ScheduledInvocation, ScheduledInvocationIdentity, ScheduledInvocationKind } from "./qstash.publisher";
 
 export const SCHEDULED_WORK_LEASE_SECONDS = 60;
 export const SCHEDULED_WORK_MAX_CLAIM_BATCH = 20;
+const ADMISSION_COMMIT_MARGIN_MS = 2_000;
+// CheckoutTransaction and PaymentsTransaction both use the shared gate's timeout without overrides.
+export const SCHEDULED_WORK_ADMISSION_MIN_LEAD_MS = MUTATION_GATE_TRANSACTION_TIMEOUT_MS + ADMISSION_COMMIT_MARGIN_MS;
 
 /** Mutations accept the caller's transaction so a deadline commits atomically with the business change it guards. */
 export type ScheduledWorkExecutor = Pick<Prisma.TransactionClient, "$queryRaw">;
@@ -72,6 +76,30 @@ function toInvocation(row: WorkRow): ScheduledInvocation {
 @Injectable()
 export class ScheduledWorkRepository {
   constructor(private readonly prisma: PrismaService) {}
+
+  /** Preadmission outside the business transaction never mutates an existing obligation. */
+  async createOrReadForAdmission(request: ScheduleRequest): Promise<ScheduledInvocation | null> {
+    const deadline = request.deadline.toISOString();
+    const kind = upper(request.kind);
+    const [created] = await this.prisma.$queryRaw<WorkRow[]>(Prisma.sql`
+      INSERT INTO "ScheduledWork" ("id", "kind", "subjectKey", "deadline", "updatedAt")
+      VALUES (${newWorkId()}, ${kind}::"ScheduledWorkKind", ${request.subjectKey},
+              ${deadline}::timestamptz AT TIME ZONE 'UTC', ${DB_NOW})
+      ON CONFLICT ("kind", "subjectKey") DO NOTHING
+      RETURNING "id", "kind", "generation", "deadline"
+    `);
+    if (created) return toInvocation(created);
+
+    // A concurrent insert can win the unique key but be invisible to the INSERT's snapshot.
+    // Read in a separate autocommit statement so the winner is visible.
+    const [existing] = await this.prisma.$queryRaw<WorkRow[]>(Prisma.sql`
+      SELECT "id", "kind", "generation", "deadline" FROM "ScheduledWork"
+      WHERE "kind" = ${kind}::"ScheduledWorkKind" AND "subjectKey" = ${request.subjectKey}
+        AND "deadline" = ${deadline}::timestamptz AT TIME ZONE 'UTC'
+        AND "status" = 'PENDING'::"ScheduledWorkStatus"
+    `);
+    return existing ? toInvocation(existing) : null;
+  }
 
   /**
    * Creates the row or reschedules it. The same pending deadline is a no-op (same generation, so the publish
@@ -227,6 +255,27 @@ export class ScheduledWorkRepository {
     `);
     if (!row) throw new Error("Scheduled work backlog could not be read.");
     return row;
+  }
+
+  /**
+   * Admission cut. Takes the row lock in the caller's transaction and confirms this exact generation is still
+   * unclaimed and accepted by the broker. Check the DB clock only after acquiring the lock: time spent
+   * blocked must not count toward the lead time covering the business transaction and its commit.
+   */
+  async lockPublished(executor: ScheduledWorkExecutor, invocation: ScheduledInvocation): Promise<boolean> {
+    const rows = await executor.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+      WITH locked AS MATERIALIZED (
+        SELECT "id", "deadline" FROM "ScheduledWork"
+        WHERE "id" = ${invocation.id} AND "kind" = ${upper(invocation.kind)}::"ScheduledWorkKind"
+          AND "generation" = ${invocation.generation} AND "publishedGeneration" = "generation"
+          AND "status" = 'PENDING'::"ScheduledWorkStatus"
+          AND "deadline" = ${invocation.deadline.toISOString()}::timestamptz AT TIME ZONE 'UTC'
+        FOR UPDATE
+      )
+      SELECT "id" FROM locked
+      WHERE "deadline" > ${DB_NOW} + (${SCHEDULED_WORK_ADMISSION_MIN_LEAD_MS} * interval '1 millisecond')
+    `);
+    return rows.length > 0;
   }
 
   /** Records broker acceptance for exactly this generation; a newer generation stays unpublished. */
