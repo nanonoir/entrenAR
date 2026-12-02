@@ -26,6 +26,7 @@ type ShowcaseResetLockState = (typeof SHOWCASE_RESET_LOCK_STATE)[keyof typeof SH
 
 interface ShowcaseResetFamilyCounts {
   created: number;
+  deferred?: number;
   preserved: number;
   updated: number;
 }

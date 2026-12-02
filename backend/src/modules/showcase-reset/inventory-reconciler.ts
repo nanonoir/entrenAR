@@ -1,7 +1,7 @@
-import { InventoryMovementKind, InventoryOperation, InventoryReferenceType, StockMode } from "../../generated/prisma/enums";
+import { InventoryMovementKind, InventoryOperation, InventoryReferenceType, OrderInventoryPolicy, StockMode } from "../../generated/prisma/enums";
 import { INVENTORY_ORIGIN } from "../inventory/inventory.constants";
 import { InventoryRepository, type InventoryTarget } from "../inventory/inventory.repository";
-import type { Prisma } from "../../generated/prisma/client";
+import { Prisma } from "../../generated/prisma/client";
 import { CATALOG_PRODUCTS } from "./fixtures/catalog-commerce-baseline";
 import type { ShowcaseResetReport } from "./showcase-reset.report";
 
@@ -12,7 +12,7 @@ interface CanonicalInventoryState {
 
 interface CanonicalInventoryTarget extends CanonicalInventoryState {
   productId: string;
-  variantId?: string;
+  variantId: string;
 }
 
 export class ShowcaseInventoryReconciler {
@@ -23,13 +23,19 @@ export class ShowcaseInventoryReconciler {
     report: ShowcaseResetReport,
     runId: string,
   ): Promise<void> {
+    let deferred = 0;
     let updated = 0;
     const targets = canonicalInventoryTargets();
+    const outstanding = await findOutstandingDeductionTargets(transaction, targets);
 
     for (const baseline of targets) {
       const current = await this.inventoryRepository.findTarget(transaction, baseline.productId, baseline.variantId);
-      if (!current) throw new Error(`Showcase inventory target ${baseline.productId}${baseline.variantId ? `/${baseline.variantId}` : ""} was not found.`);
+      if (!current) throw new Error(`Showcase inventory target ${baseline.productId}/${baseline.variantId} was not found.`);
       if (sameInventoryState(current, baseline)) continue;
+      if (outstanding.has(targetKey(baseline))) {
+        deferred++;
+        continue;
+      }
 
       await this.inventoryRepository.replaceState(transaction, current, baseline);
       await this.inventoryRepository.createHistory(transaction, {
@@ -47,8 +53,42 @@ export class ShowcaseInventoryReconciler {
       updated++;
     }
 
-    report.recordFamily("inventory", { created: 0, preserved: targets.length - updated, updated });
+    report.recordFamily("inventory", { created: 0, deferred, preserved: targets.length - updated - deferred, updated });
   }
+}
+
+type VariantTarget = Pick<CanonicalInventoryTarget, "productId" | "variantId">;
+
+async function findOutstandingDeductionTargets(
+  transaction: Prisma.TransactionClient,
+  targets: readonly VariantTarget[],
+): Promise<ReadonlySet<string>> {
+  if (targets.length === 0) return new Set();
+
+  // Match the ledger restoration predicate, using current effect ownership rather than order items
+  // or payment status. Payment approval, cancellation without restoration, and archive are not
+  // reliable deadlines for compensation. This query and reset run inside the exclusive mutation gate.
+  const deductions = await transaction.$queryRaw<VariantTarget[]>`
+    SELECT DISTINCT deduction."productId", deduction."variantId"
+    FROM "InventoryHistory" AS deduction
+    WHERE deduction."variantId" IN (${Prisma.join(targets.map(({ variantId }) => variantId))})
+      AND deduction."operation" = ${InventoryOperation.SUBTRACT}::"InventoryOperation"
+      AND deduction."delta" < 0
+      AND EXISTS (
+        SELECT 1 FROM "Order" AS owner
+        WHERE owner."inventoryEffectId" = deduction."inventoryEffectId"
+          AND owner."inventoryPolicy" = ${OrderInventoryPolicy.LEDGER_MANAGED}::"OrderInventoryPolicy"
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM "InventoryHistory" AS restoration
+        WHERE restoration."compensatesMovementId" = deduction."id"
+      )
+  `;
+  return new Set(deductions.map(targetKey));
+}
+
+function targetKey({ productId, variantId }: VariantTarget): string {
+  return `${productId}:${variantId}`;
 }
 
 function canonicalInventoryTargets(): readonly CanonicalInventoryTarget[] {
@@ -57,12 +97,12 @@ function canonicalInventoryTargets(): readonly CanonicalInventoryTarget[] {
 
 function toCanonicalTarget(
   productId: string,
-  variantId: string | undefined,
+  variantId: string,
   stock: { kind: string; quantity?: number },
 ): CanonicalInventoryTarget {
   return stock.kind === "tracked"
-    ? { productId, quantity: stock.quantity ?? 0, stockMode: StockMode.TRACKED, ...(variantId ? { variantId } : {}) }
-    : { productId, quantity: null, stockMode: StockMode.INFINITE, ...(variantId ? { variantId } : {}) };
+    ? { productId, quantity: stock.quantity ?? 0, stockMode: StockMode.TRACKED, variantId }
+    : { productId, quantity: null, stockMode: StockMode.INFINITE, variantId };
 }
 
 function sameInventoryState(current: InventoryTarget, baseline: CanonicalInventoryState): boolean {

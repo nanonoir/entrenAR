@@ -80,12 +80,19 @@ Data-preserving migration MUST classify historical Orders as `UNKNOWN` with no e
 
 ### Requirement: Showcase Canonical Stock Reconciliation
 
-The system MUST restore explicit canonical tracked product and variant stock through an auditable reconciliation with `origin=showcase-reset` and `referenceType=RECONCILIATION`. It MUST retain existing inventory history and MUST NOT infer targets or alter unknown stock.
+The system MUST restore explicit canonical tracked variant stock through an auditable reconciliation with `origin=showcase-reset` and `referenceType=RECONCILIATION`. The reset does not reconcile legacy product-level stock or infer a variant from a movement without a variant ID. It MUST retain existing inventory history and MUST NOT infer targets or alter unknown stock. A divergent target with an uncompensated deduction owned by a `LEDGER_MANAGED` order MUST be deferred without changing stock or writing a reconciliation movement.
 
 #### Scenario: Reconcile canonical stock
-- GIVEN a tracked canonical target differs from its baseline
+- GIVEN a tracked canonical target differs from its baseline and has no owned, uncompensated deductions
 - WHEN a reset commits
 - THEN its baseline is restored and an identifiable reconciliation is retained
+
+#### Scenario: Defer a target that can still be compensated
+- GIVEN a paid order has an uncompensated deduction on a divergent canonical target
+- WHEN the reset commits
+- THEN the target remains unchanged so a later cancellation with stock restoration does not add units already replaced by the reset
+
+Reset has no definitive compensation deadline. In particular, payment approval does not prevent a later administrative cancellation with stock restoration, and a sale cancelled without restoration can be reopened. Reset retries deferred targets on later runs; a target may remain deferred indefinitely while an order still owns an uncompensated deduction.
 
 #### Scenario: Preserve inventory audit history
 - GIVEN prior inventory movements and an unknown target exist
