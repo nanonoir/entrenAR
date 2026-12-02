@@ -20,13 +20,13 @@ import { SALE_COMMAND, type CreateManualSale } from "../sales/sales.schemas";
 import { transitionSale, type SaleState, type SaleStatePatch } from "../sales/sales.state-machine";
 import { abandonedCartInclude, toAbandonedCartDetailDto } from "../abandoned-carts/abandoned-carts.mapper";
 import type { Baseline, FaultPoint } from "./crm-showcase.service";
-import { compareId, digest, SHOWCASE_COUNTS, SHOWCASE_NAMESPACE, type Scenario, type ScenarioOrder } from "./scenario";
+import { compareId, COMPLETION_ID, digest, SHOWCASE_COUNTS, SHOWCASE_NAMESPACE, type Scenario, type ScenarioOrder } from "./scenario";
 
 const DAY = 86_400_000;
 const FIRST_NAMES = ["Lucía", "Mateo", "Valentina", "Nicolás", "Camila", "Joaquín", "Sofía", "Tomás", "Martina", "Agustín"];
 const LAST_NAMES = ["Pereyra", "Giménez", "Romero", "Álvarez", "Acosta", "Benítez", "Medina", "Castro", "Rojas", "Molina"];
 type Variant = Prisma.ProductVariantGetPayload<{ include: { product: { include: { categories: true } } } }>;
-interface WriterEvidence { initialBalances: Record<string, number | null>; manifestDigest: string; }
+interface WriterEvidence { initialBalances: Record<string, number | null>; manifestDigest: string; graphDigest: string; }
 interface Timeline { state: SaleState; patch: SaleStatePatch; paymentStatus: PaymentStatus; history: Prisma.OrderHistoryUncheckedCreateInput[]; restore: boolean; }
 
 const HISTORICAL_PAYMENT_METHOD_ID = "mercado-pago";
@@ -151,8 +151,11 @@ export class HistoricalWriter {
       });
       throw new Error(`Showcase changed unauthorized catalog fields: ${[...new Set(changed)].join(", ")}.`);
     }
-    const generated = await generatedSnapshot(tx);
-    return { initialBalances, manifestDigest: digest(generated) };
+    const graph = await generatedGraph(tx);
+    const generated = { ...graph };
+    const catalog = await catalogSnapshot(tx);
+    for (const table of ["Product", "ProductVariant"]) generated[table] = (catalog[table] ?? []).sort((a, b) => compareId(String(a.id), String(b.id)));
+    return { initialBalances, manifestDigest: digest(generated), graphDigest: digestGeneratedGraph(graph) };
   }
 
   private async calculate(tx: Prisma.TransactionClient, scenario: Scenario, variant: Variant, index: number, at: Date, pickup: boolean, couponCode?: string) {
@@ -330,13 +333,22 @@ async function catalogSnapshot(tx: Prisma.TransactionClient): Promise<Baseline> 
 export function catalogStructure(catalog: Baseline): Baseline {
   return Object.fromEntries(Object.entries(catalog).map(([table, rows]) => [table, rows.map((row) => Object.fromEntries(Object.entries(row).filter(([key]) => !(table === "Product" && ["isFeatured", "isBestSeller"].includes(key) || table === "ProductVariant" && key === "quantity")))).sort((a, b) => compareId(JSON.stringify(a), JSON.stringify(b)))]));
 }
-async function generatedSnapshot(tx: Prisma.TransactionClient): Promise<Baseline> {
+export async function generatedGraph(tx: Prisma.TransactionClient): Promise<Baseline> {
   const result: Baseline = {};
+  // Writer-owned identities cover the generated rows, not subsequent visitor traffic or stock reconciliation.
   for (const table of ["Customer", "CustomerAddress", "Supplier", "PurchaseOrder", "PurchaseOrderItem", "Coupon", "CouponHistory", "CouponRedemption", "Cart", "CartItem", "CheckoutSession", "CheckoutSessionHistory", "Order", "OrderItem", "OrderPayment", "OrderHistory", "InventoryHistory"]) {
-    const rows = await tx.$queryRawUnsafe<{ row: Record<string, unknown> }[]>(`SELECT row_to_json(t) AS row FROM public."${table}" t WHERE id LIKE 'crm-showcase:%' ORDER BY id`);
+    const rows = await tx.$queryRaw<{ row: Record<string, unknown> }[]>`
+      SELECT row_to_json(t) AS row FROM ${Prisma.raw(`public."${table}"`)} t
+      WHERE id LIKE ${`${SHOWCASE_NAMESPACE}%`} AND id <> ${COMPLETION_ID} ORDER BY id`;
     result[table] = rows.map(({ row }) => row);
   }
-  const catalog = await catalogSnapshot(tx);
-  for (const table of ["Product", "ProductVariant"]) result[table] = (catalog[table] ?? []).sort((a, b) => compareId(String(a.id), String(b.id)));
   return result;
+}
+
+export function digestGeneratedGraph(graph: Baseline): string {
+  return digest({
+    ...graph,
+    // Live checkouts may redeem these coupons without changing the historical redemptions.
+    Coupon: graph.Coupon?.map(({ usageCount: _usage, updatedAt: _updated, ...row }) => row),
+  });
 }

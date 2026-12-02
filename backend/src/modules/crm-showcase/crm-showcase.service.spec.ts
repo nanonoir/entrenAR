@@ -2,8 +2,8 @@ import type { PrismaService } from "../../common/prisma/prisma.service";
 import { Prisma } from "../../generated/prisma/client";
 import { MUTATION_GATE_LOCK_KEY } from "../../common/prisma/mutation-gate";
 import { CrmShowcaseService, NeonShowcaseRelease, readBaseline } from "./crm-showcase.service";
-import { HistoricalWriter } from "./historical-writer";
-import { assembleScenario, digest, SHOWCASE_COUNTS } from "./scenario";
+import { digestGeneratedGraph, generatedGraph, HistoricalWriter } from "./historical-writer";
+import { assembleScenario, COMPLETION_ID, digest, SHOWCASE_COUNTS, SHOWCASE_NAMESPACE } from "./scenario";
 import { neonProvenance, type AuthorizedTarget, type NeonReleaseEvidence } from "./target-policy";
 import type { AuthorizedReleaseTarget } from "../showcase-release/release-target";
 
@@ -20,13 +20,16 @@ describe("Neon release purpose", () => {
     const rows: Record<string, object[]> = { ...catalog, ...options.rows };
     const sqlText = (strings: unknown) => (Array.isArray(strings) ? strings.join("") : String(strings));
     const writes: string[] = [];
-    const namespaceCounts = [SHOWCASE_COUNTS.customers, SHOWCASE_COUNTS.orders, SHOWCASE_COUNTS.suppliers, SHOWCASE_COUNTS.purchases, SHOWCASE_COUNTS.coupons, SHOWCASE_COUNTS.abandonments];
-    const count = (index: number) => ({ count: jest.fn().mockResolvedValue(namespaceCounts[index]) });
     const tx = {
       $executeRawUnsafe: jest.fn(async (sql: string) => { if (/^SET TRANSACTION READ ONLY/.test(sql)) writes.push("read-only"); }),
       $executeRaw: jest.fn(),
-      $queryRaw: jest.fn(async (strings: unknown) => {
+      $queryRaw: jest.fn(async (strings: unknown, tableIdentifier?: Prisma.Sql) => {
         const sql = sqlText(strings);
+        if (sql.includes("row_to_json")) {
+          const table = /public\."(\w+)"/.exec(tableIdentifier!.text)![1]!;
+          return ((rows[table] ?? []) as { id: string }[])
+            .filter(({ id }) => id.startsWith(SHOWCASE_NAMESPACE) && id !== COMPLETION_ID).map((row) => ({ row }));
+        }
         if (sql.includes("current_database")) return [{ database: "showcase", role: "owner_role", schema: "public", ssl: true }];
         if (sql.includes("pg_trigger")) return ["InventoryHistory_append_only", "Order_snapshot_immutable", "OrderItem_snapshot_immutable", "OrderPayment_snapshot_immutable"].map((name) => ({ name }));
         return ["Order_inventoryPolicy_inventoryEffectId_check", "OrderItem_line_subtotal_check", "ProductVariant_stockState_check", "InventoryHistory_compensatesMovementId_fkey"].map((name) => ({ name }));
@@ -38,7 +41,6 @@ describe("Neon release purpose", () => {
       }),
       orderHistory: { findUnique: jest.fn().mockResolvedValue(options.marker ?? null), create: jest.fn() },
       product: { count: jest.fn().mockResolvedValue((rows["Product"] ?? []).length) }, productVariant: { count: jest.fn().mockResolvedValue((rows["ProductVariant"] ?? []).length) },
-      customer: count(0), order: count(1), supplier: count(2), purchaseOrder: count(3), coupon: count(4), checkoutSession: count(5),
     };
     const client = { $transaction: jest.fn(async (callback: (value: unknown) => unknown) => callback(tx)), $disconnect: jest.fn() };
     const release = new NeonShowcaseRelease(target, { createClient: () => client as never });
@@ -48,7 +50,7 @@ describe("Neon release purpose", () => {
     const { tx } = harness(rows ? { rows } : {});
     return digest(await readBaseline(tx as never));
   }
-  const generated = { initialBalances: { v1: 3 }, manifestDigest: "c".repeat(64) };
+  const generated = { initialBalances: { v1: 3 }, manifestDigest: "c".repeat(64), graphDigest: "e".repeat(64) };
 
   afterEach(() => jest.restoreAllMocks());
 
@@ -72,6 +74,7 @@ describe("Neon release purpose", () => {
     const metadata = fixture.tx.orderHistory.create.mock.calls[0][0].data.metadata;
     expect(metadata.release).toMatchObject({ targetFingerprint: fingerprint, releaseRef: "release-1", backupSha256: "d".repeat(64), importEvidence: { runId: "run-1", manifestSha256: "a".repeat(64), counts } });
     expect(metadata.baselineDigest).toBe(digestValue);
+    expect(metadata.graphDigest).toBe(generated.graphDigest);
     expect(JSON.stringify(metadata)).not.toMatch(/postgres(ql)?:\/\//);
   });
 
@@ -113,10 +116,13 @@ describe("Neon release purpose", () => {
 
   describe("completion marker", () => {
     const evidence = evidenceFor("b".repeat(64));
-    const markerFor = (release: unknown, baselineDigest = "b".repeat(64)) => ({ orderId: assembleScenario(input).id("order", 0), type: "NOTE_ADDED", title: "CRM showcase simulation complete", createdAt: input.referenceDate, metadata: { complete: true, version: "1", seed: input.seed, referenceInstant: input.referenceDate.toISOString(), baselineDigest, manifestDigest: "c".repeat(64), counts: SHOWCASE_COUNTS, initialBalances: { v1: 3 }, release } });
+    const dependencyTables = ["Order", "OrderItem", "OrderPayment", "OrderHistory", "CustomerAddress", "InventoryHistory", "CouponHistory", "CouponRedemption", "CheckoutSession", "CheckoutSessionHistory", "Cart", "CartItem", "PurchaseOrderItem"];
+    const graphRows: Record<string, object[]> = { ...Object.fromEntries(dependencyTables.map((table) => [table, [{ id: `crm-showcase:${table}` }]])), Coupon: [{ id: "crm-showcase:coupon", usageCount: 2 }] };
+    const markerFor = (release: unknown, graphDigest?: string) => ({ orderId: assembleScenario(input).id("order", 0), type: "NOTE_ADDED", title: "CRM showcase simulation complete", createdAt: input.referenceDate, metadata: { complete: true, version: "1", seed: input.seed, referenceInstant: input.referenceDate.toISOString(), baselineDigest: evidence.baselineDigest, manifestDigest: "c".repeat(64), graphDigest, counts: SHOWCASE_COUNTS, initialBalances: { v1: 3 }, release } });
+    const sealedMarker = async () => markerFor(neonProvenance(fingerprint, evidence), digestGeneratedGraph(await generatedGraph(harness({ rows: graphRows }).tx as never)));
     it("makes a rerun write nothing even after the admin pair and visitor data exist", async () => {
       const write = jest.spyOn(HistoricalWriter.prototype, "write");
-      const fixture = harness({ marker: markerFor(neonProvenance(fingerprint, evidence)), rows: { User: [{ id: "owner" }], Order: [{ id: "visitor" }] } });
+      const fixture = harness({ marker: await sealedMarker(), rows: { ...graphRows, User: [{ id: "owner" }], Order: [...graphRows["Order"]!, { id: "visitor" }], OrderHistory: [...graphRows["OrderHistory"]!, { id: COMPLETION_ID }], Coupon: [{ id: "crm-showcase:coupon", usageCount: 3, updatedAt: input.referenceDate }] } });
       await expect(fixture.release.run(input, evidence)).resolves.toEqual({ status: "already-generated", destinationFingerprint: fingerprint });
       expect(write).not.toHaveBeenCalled();
       expect(fixture.tx.orderHistory.create).not.toHaveBeenCalled();
@@ -129,9 +135,17 @@ describe("Neon release purpose", () => {
       const fixture = harness({ marker: markerFor(release) });
       await expect(fixture.release.run(input, evidence)).rejects.toThrow("release target");
     });
-    it("fails closed when the namespace is incomplete", async () => {
-      const fixture = harness({ marker: markerFor(neonProvenance(fingerprint, evidence)) });
-      fixture.tx.order.count.mockResolvedValue(SHOWCASE_COUNTS.orders - 1);
+    it.each(dependencyTables)("fails closed when a generated %s row is missing", async (table) => {
+      const fixture = harness({ marker: await sealedMarker(), rows: { ...graphRows, [table]: [] } });
+      await expect(fixture.release.run(input, evidence)).rejects.toThrow("incomplete");
+      expect(fixture.tx.orderHistory.create).not.toHaveBeenCalled();
+    });
+    it("rejects a change to a relationship even when row counts match", async () => {
+      const fixture = harness({ marker: await sealedMarker(), rows: { ...graphRows, OrderItem: [{ id: "crm-showcase:OrderItem", orderId: "different-order" }] } });
+      await expect(fixture.release.run(input, evidence)).rejects.toThrow("incomplete");
+    });
+    it("fails closed when completion evidence has no graph digest", async () => {
+      const fixture = harness({ marker: markerFor(neonProvenance(fingerprint, evidence)), rows: graphRows });
       await expect(fixture.release.run(input, evidence)).rejects.toThrow("incomplete");
     });
   });

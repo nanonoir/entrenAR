@@ -1,8 +1,8 @@
 import { MutationGate } from "../../common/prisma/mutation-gate";
 import type { PrismaService } from "../../common/prisma/prisma.service";
 import { Prisma, type PrismaClient } from "../../generated/prisma/client";
-import { CheckoutSessionStatus, OrderHistoryEventType } from "../../generated/prisma/enums";
-import { HistoricalWriter } from "./historical-writer";
+import { OrderHistoryEventType } from "../../generated/prisma/enums";
+import { digestGeneratedGraph, generatedGraph, HistoricalWriter } from "./historical-writer";
 import { assembleScenario, COMPLETION_ID, digest, SHOWCASE_COUNTS, SHOWCASE_NAMESPACE, SHOWCASE_VERSION, type ScenarioInput } from "./scenario";
 import { neonProvenance, type AuthorizedTarget, type NeonImportReceipt, type NeonReleaseEvidence } from "./target-policy";
 import { runGuardedRelease, type AuthorizedReleaseTarget, type GuardedReleaseDeps } from "../showcase-release/release-target";
@@ -182,11 +182,11 @@ export function assertNeonMarker(metadata: unknown, provenance: ReturnType<typeo
   }
 }
 
-async function assertNamespaceComplete(tx: Prisma.TransactionClient): Promise<void> {
-  const namespace = { id: { startsWith: SHOWCASE_NAMESPACE } };
-  const counts = await Promise.all([tx.customer.count({ where: namespace }), tx.order.count({ where: namespace }), tx.supplier.count({ where: namespace }), tx.purchaseOrder.count({ where: namespace }), tx.coupon.count({ where: namespace }), tx.checkoutSession.count({ where: { ...namespace, status: CheckoutSessionStatus.ABANDONED } })]);
-  const expected = [SHOWCASE_COUNTS.customers, SHOWCASE_COUNTS.orders, SHOWCASE_COUNTS.suppliers, SHOWCASE_COUNTS.purchases, SHOWCASE_COUNTS.coupons, SHOWCASE_COUNTS.abandonments];
-  if (counts.some((count, index) => count !== expected[index])) throw new Error("Showcase namespace is incomplete.");
+async function assertNamespaceComplete(tx: Prisma.TransactionClient, metadata: unknown): Promise<void> {
+  const expected = isPlainRecord(metadata) ? metadata.graphDigest : undefined;
+  if (typeof expected !== "string" || !/^[a-f0-9]{64}$/.test(expected) || digestGeneratedGraph(await generatedGraph(tx)) !== expected) {
+    throw new Error("Showcase namespace is incomplete or differs from its completion marker.");
+  }
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> { return typeof value === "object" && value !== null && !Array.isArray(value); }
@@ -232,7 +232,7 @@ export class NeonShowcaseRelease {
       if (marker) {
         assertCompletionMarker(marker);
         assertNeonMarker(marker.metadata, provenance);
-        await assertNamespaceComplete(tx);
+        await assertNamespaceComplete(tx, marker.metadata);
         return { status: "already-generated", destinationFingerprint: this.target.fingerprint };
       }
       const baseline = await readBaseline(tx);
@@ -245,7 +245,7 @@ export class NeonShowcaseRelease {
       await tx.orderHistory.create({ data: {
         id: COMPLETION_ID, orderId: scenario.id("order", 0), type: OrderHistoryEventType.NOTE_ADDED,
         title: "CRM showcase simulation complete", createdAt: input.referenceDate,
-        metadata: json({ complete: true, version: SHOWCASE_VERSION, seed: input.seed, referenceInstant: input.referenceDate.toISOString(), baselineDigest: evidence.baselineDigest, manifestDigest: generated.manifestDigest, counts: SHOWCASE_COUNTS, initialBalances: generated.initialBalances, release: provenance }),
+        metadata: json({ complete: true, version: SHOWCASE_VERSION, seed: input.seed, referenceInstant: input.referenceDate.toISOString(), baselineDigest: evidence.baselineDigest, manifestDigest: generated.manifestDigest, graphDigest: generated.graphDigest, counts: SHOWCASE_COUNTS, initialBalances: generated.initialBalances, release: provenance }),
       } });
       return { status: "generated", destinationFingerprint: this.target.fingerprint, counts: SHOWCASE_COUNTS, manifestDigest: generated.manifestDigest };
     });
