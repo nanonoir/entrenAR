@@ -6,14 +6,14 @@
  *  1. `authorizeReleaseTarget` is pure with respect to the database: it reads the explicit
  *     `SHOWCASE_RELEASE_DATABASE_URL` (no fallback to DATABASE_URL or any other variable), the private
  *     purpose-specific manifest, the independently approved release inventory
- *     (`SHOWCASE_RELEASE_INVENTORY_FILE`) and the operator-confirmed fingerprint, and rejects anything ambiguous.
+ *     (`SHOWCASE_RELEASE_INVENTORY_FILE`), the operator-confirmed fingerprint and the import receipt (`--run-root`).
  *  2. `runGuardedRelease` opens a verified-TLS client, takes the exclusive `MutationGate` and, in the SAME
- *     transaction, re-verifies the connected database/role/schema/TLS before running the caller's checks and writes.
+ *     transaction, re-verifies the connected database/role/schema/TLS and imported catalog counts before the callback.
  *  3. Nothing here reports URLs, passwords or raw exceptions; use `ReleaseTargetReport`.
  *
  * Manifest (JSON, <= 16 KiB, exact keys; `extraKeys` lets a command add its own):
  *   { purpose, inventoryId, destinationFingerprint, project, branchId, endpointId, database, role,
- *     schedulerDisabled: true, schedulerEvidence }
+ *     schedulerDisabled: true, schedulerEvidence, importRunId, importManifestSha256 }
  * Inventory (JSON): { version: 1, entries: [{ id, project, branchId, endpointId, database, role }] }
  */
 import { readFile, stat } from "node:fs/promises";
@@ -23,13 +23,14 @@ import type { ConnectionOptions } from "node:tls";
 import { MutationGate } from "../../common/prisma/mutation-gate";
 import { Prisma, PrismaClient } from "../../generated/prisma/client";
 import { identifyDatabaseTarget } from "../catalog-scraper/operations/database-target";
+import { RUN_STATUS, RunStore, type ImportReceiptCounts } from "../catalog-scraper/run/run-store";
 import { stageTlsOptions } from "../catalog/migration/catalog-stage.guard";
 
 export const RELEASE_DATABASE_URL_ENV = "SHOWCASE_RELEASE_DATABASE_URL";
 export const RELEASE_INVENTORY_FILE_ENV = "SHOWCASE_RELEASE_INVENTORY_FILE";
 const MAX_FILE_BYTES = 16_384;
 const SYSTEM_DATABASES = new Set(["postgres", "template0", "template1"]);
-const BASE_KEYS = ["purpose", "inventoryId", "destinationFingerprint", "project", "branchId", "endpointId", "database", "role", "schedulerDisabled", "schedulerEvidence"];
+const BASE_KEYS = ["purpose", "inventoryId", "destinationFingerprint", "project", "branchId", "endpointId", "database", "role", "schedulerDisabled", "schedulerEvidence", "importRunId", "importManifestSha256"];
 
 export interface ReleaseInventoryEntry {
   id: string;
@@ -45,6 +46,8 @@ export interface ReleaseAuthorizationInput {
   /** Must equal the manifest `purpose`, e.g. "showcase-provision-admins". */
   purpose: string;
   authorizationPath: string;
+  /** Directory containing the catalog import runs (`--run-root`). No fallback. */
+  runRoot: string;
   /** Value of `--confirm-db-fingerprint`. */
   confirmedFingerprint: string;
   /** Optional private CA bundle path (`--ca-file`); otherwise the system trust store is used. */
@@ -61,6 +64,13 @@ export interface AuthorizedReleaseTarget {
   inventory: ReleaseInventoryEntry;
   /** Validated manifest, including any `extraKeys`. */
   manifest: Readonly<Record<string, unknown>>;
+  /** Bound to the approved run; catalog counts are checked live by `runGuardedRelease`. */
+  importEvidence: Readonly<{
+    runId: string;
+    targetFingerprint: string;
+    manifestSha256: string;
+    counts: Readonly<Pick<ImportReceiptCounts, "products" | "variants">>;
+  }>;
   /** Sensitive: connection parameters. Never log. */
   connection: { host: string; port: number; database: string; user: string; password: string; ssl: ConnectionOptions };
 }
@@ -84,6 +94,7 @@ const reject = (reason: string): never => { throw new Error(`Release target reje
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const isHash = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
 const isText = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value === value.trim() && !value.includes("\0");
+const isPositiveCount = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 
 async function readJson(path: string, what: string): Promise<unknown> {
   try {
@@ -136,6 +147,25 @@ function parseInventory(raw: unknown): ReleaseInventoryEntry[] {
   });
 }
 
+async function verifyImportEvidence(runRoot: string, manifest: Record<string, unknown>, fingerprint: string): Promise<AuthorizedReleaseTarget["importEvidence"]> {
+  if (!isText(runRoot)) return reject("--run-root is required");
+  const { importRunId, importManifestSha256 } = manifest;
+  if (!isText(importRunId) || !isHash(importManifestSha256)) return reject("import run ID or manifest digest is invalid");
+  const run = await new RunStore(runRoot).load(importRunId).catch(() => reject("import run cannot be read"));
+  if (run.runId !== importRunId || run.status !== RUN_STATUS.IMPORTED) return reject("import run is not the approved IMPORTED run");
+  const receipt = run.results["import"];
+  if (!isRecord(receipt)) return reject("successful import receipt is missing");
+  if (run.targetFingerprint !== fingerprint || receipt["targetFingerprint"] !== fingerprint) return reject("import target fingerprint does not match the approved target");
+  if (run.manifestSha256 !== importManifestSha256 || receipt["manifestSha256"] !== importManifestSha256) return reject("import manifest digest does not match the approved digest");
+  const counts = receipt["counts"];
+  // Both receipt writers record counts; the importer requires products with variants.
+  if (!isRecord(counts) || !isPositiveCount(counts["products"]) || !isPositiveCount(counts["variants"])) return reject("import receipt catalog counts are invalid");
+  return Object.freeze({
+    runId: importRunId, targetFingerprint: fingerprint, manifestSha256: importManifestSha256,
+    counts: Object.freeze({ products: counts["products"], variants: counts["variants"] }),
+  });
+}
+
 /** Validates every static input. Performs no database access. */
 export async function authorizeReleaseTarget(input: ReleaseAuthorizationInput): Promise<AuthorizedReleaseTarget> {
   const env = input.env ?? process.env;
@@ -158,6 +188,7 @@ export async function authorizeReleaseTarget(input: ReleaseAuthorizationInput): 
     if (manifest[key] !== entry[key]) return reject(`manifest ${key} does not match the approved inventory`);
   }
   if (entry.endpointId !== url.endpointId || entry.database !== url.database || entry.role !== url.user) return reject("connection URL does not match the approved inventory");
+  const importEvidence = await verifyImportEvidence(input.runRoot, manifest, url.fingerprint);
 
   let ssl: ConnectionOptions;
   if (input.caFile === undefined) {
@@ -166,7 +197,7 @@ export async function authorizeReleaseTarget(input: ReleaseAuthorizationInput): 
     try { ssl = stageTlsOptions(url.host, await readFile(input.caFile, "utf8")); } catch { return reject("CA file cannot be used"); }
   }
   return {
-    purpose: input.purpose, fingerprint: url.fingerprint, inventory: entry, manifest: Object.freeze({ ...manifest }),
+    purpose: input.purpose, fingerprint: url.fingerprint, inventory: entry, manifest: Object.freeze({ ...manifest }), importEvidence,
     connection: { host: url.host, port: url.port, database: url.database, user: url.user, password: url.password, ssl },
   };
 }
@@ -190,7 +221,7 @@ export function assertReleaseSession(session: ReleaseSession | undefined, target
 
 /**
  * Runs `callback` inside ONE transaction holding the exclusive MutationGate, after re-verifying the connected
- * session. Prerequisite checks and writes must happen inside `callback`; a throw rolls everything back.
+ * session and catalog counts. Command-specific checks and writes must happen inside `callback`; a throw rolls everything back.
  */
 export async function runGuardedRelease<T>(
   target: AuthorizedReleaseTarget,
@@ -204,6 +235,9 @@ export async function runGuardedRelease<T>(
         SELECT current_database() AS database, current_user AS role, current_schema() AS schema,
                COALESCE((SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()), false) AS ssl`;
       assertReleaseSession(rows[0], target);
+      const counts = target.importEvidence.counts;
+      if (await transaction.product.count() !== counts.products) return reject("product count does not match the import receipt");
+      if (await transaction.productVariant.count() !== counts.variants) return reject("variant count does not match the import receipt");
       return callback(transaction);
     });
   } finally {

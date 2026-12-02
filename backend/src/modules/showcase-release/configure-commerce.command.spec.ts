@@ -1,8 +1,14 @@
-import { configureCommerce } from "./configure-commerce.command";
+import { configureCommerce, runConfigureCommerceCommand } from "./configure-commerce.command";
 import { assertProfileMatchesCommerceValidators, DEMO_PAYMENT, DEMO_PICKUP, DEMO_SHIPPING } from "./demo-commerce-profile";
 
 type Row = Record<string, unknown>;
 interface State { payment: Row[]; provider: Row[]; band: Row[]; pickup: Row[]; schedule: Row[]; writes: number }
+
+it("requires an explicit import runs directory before opening the database", async () => {
+  const createClient = jest.fn();
+  await expect(runConfigureCommerceCommand(["--authorization", "private.json", "--confirm-db-fingerprint", "a".repeat(64)], {}, { createClient })).rejects.toThrow(/--run-root/);
+  expect(createClient).not.toHaveBeenCalled();
+});
 
 function fakeTx(initial: Partial<Omit<State, "writes">> = {}) {
   const state: State = { payment: [], provider: [], band: [], pickup: [], schedule: [], writes: 0, ...initial };

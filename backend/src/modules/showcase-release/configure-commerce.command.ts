@@ -125,11 +125,12 @@ export async function runConfigureCommerceCommand(
   env: Record<string, string | undefined> = process.env,
   deps?: GuardedReleaseDeps,
 ): Promise<ConfigureCommerceResult & { fingerprint: string }> {
-  const flags = parseFlags(args, ["--authorization", "--confirm-db-fingerprint"], ["--ca-file"]);
+  const flags = parseFlags(args, ["--authorization", "--confirm-db-fingerprint", "--run-root"], ["--ca-file"]);
   const caFile = flags.get("--ca-file");
   const target = await authorizeReleaseTarget({
     purpose: CONFIGURE_COMMERCE_PURPOSE,
     authorizationPath: flags.get("--authorization")!,
+    runRoot: flags.get("--run-root")!,
     confirmedFingerprint: flags.get("--confirm-db-fingerprint")!,
     ...(caFile === undefined ? {} : { caFile }),
     env,

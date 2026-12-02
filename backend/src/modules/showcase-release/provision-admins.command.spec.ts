@@ -1,9 +1,15 @@
 import * as bcrypt from "bcrypt";
 
-import { provisionAdmins, readProvisionInput, type ProvisionAdminsInput } from "./provision-admins.command";
+import { provisionAdmins, readProvisionInput, runProvisionAdminsCommand, type ProvisionAdminsInput } from "./provision-admins.command";
 
 const ENV = { OWNER_ADMIN_EMAIL: "Owner@Example.test", DEMO_ADMIN_EMAILS: "demo@example.test", OWNER_ADMIN_PASSWORD: "owner-password-123", DEMO_ADMIN_PASSWORD: "demo-password-456" };
 const input: ProvisionAdminsInput = { ownerEmail: "owner@example.test", demoEmail: "demo@example.test", ownerPassword: ENV.OWNER_ADMIN_PASSWORD, demoPassword: ENV.DEMO_ADMIN_PASSWORD };
+
+it("requires an explicit import runs directory before opening the database", async () => {
+  const createClient = jest.fn();
+  await expect(runProvisionAdminsCommand(["--authorization", "private.json", "--confirm-db-fingerprint", "a".repeat(64)], ENV, { createClient })).rejects.toThrow(/--run-root/);
+  expect(createClient).not.toHaveBeenCalled();
+});
 
 interface Row { email: string; role: string; passwordHash: string }
 function fakeTx(rows: Row[], failCreate = false) {
