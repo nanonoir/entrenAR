@@ -18,9 +18,13 @@ import { PaymentStatusService } from "./payment-status.service";
 import { PaymentsController } from "./payments.controller";
 import { PaymentsRepository } from "./payments.repository";
 import { PaymentsTransaction } from "./payments-transaction";
+import { ScheduledWorkRepository } from "./scheduling/scheduled-work.repository";
+import { ScheduledWorkRunner } from "./scheduling/scheduled-work.runner";
+import { loadSchedulerRuntime, type SchedulerRuntime } from "./scheduling/scheduler.config";
+import { SCHEDULED_WORK_HANDLERS, SCHEDULER_RUNTIME, SchedulerController, type ScheduledWorkHandlers } from "./scheduling/scheduler.controller";
 
 @Module({
-  controllers: [PaymentsController, MercadoPagoWebhookController],
+  controllers: [PaymentsController, MercadoPagoWebhookController, SchedulerController],
   exports: [
     MERCADOPAGO_ORDERS_PORT,
     PaymentCircuitService,
@@ -46,6 +50,16 @@ import { PaymentsTransaction } from "./payments-transaction";
     PaymentWorkersService,
     PaymentsRepository,
     PaymentsTransaction,
+    ScheduledWorkRepository,
+    { provide: SCHEDULER_RUNTIME, useFactory: () => loadSchedulerRuntime(process.env) },
+    // Domain handlers (expire/reconcile/reset) replace this empty registry; none exist yet.
+    { provide: SCHEDULED_WORK_HANDLERS, useValue: {} satisfies ScheduledWorkHandlers },
+    {
+      inject: [ScheduledWorkRepository, SCHEDULER_RUNTIME, SCHEDULED_WORK_HANDLERS],
+      provide: ScheduledWorkRunner,
+      useFactory: (repository: ScheduledWorkRepository, runtime: SchedulerRuntime, handlers: ScheduledWorkHandlers) =>
+        new ScheduledWorkRunner({ config: runtime.qstash, handlers, repository }),
+    },
   ],
 })
 export class PaymentsModule {}

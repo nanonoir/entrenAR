@@ -5,7 +5,7 @@ import { publishScheduledInvocation, QSTASH_MAX_DELAY_MS, buildInvocationBody, t
 import { verifyQStashRequest } from "./qstash.verifier";
 
 const ENV = {
-  PAYMENT_SCHEDULER_CONSUMER_URL: "https://api.example.test/internal/scheduler",
+  PAYMENT_SCHEDULER_CONSUMER_URL: "https://api.example.test/api/v1/internal/scheduler/qstash",
   QSTASH_CURRENT_SIGNING_KEY: "fixture-current-key",
   QSTASH_NEXT_SIGNING_KEY: "fixture-next-key",
   QSTASH_TOKEN: "fixture-token",
@@ -44,6 +44,18 @@ function sign(body: string, overrides: Record<string, unknown> = {}, key = ENV.Q
 describe("parseQStashConfig", () => {
   it("accepts a complete configuration", () => {
     expect(parseQStashConfig(ENV)).toEqual({ ok: true, config: CONFIG });
+  });
+
+  it.each([
+    "/",
+    "/internal/scheduler/qstash",
+    "/api/v1/internal/scheduler/cron",
+    "/api/v1/internal/scheduler/qstash/",
+    "/api/v1/internal/scheduler/QSTASH",
+    "/api/v1/internal/scheduler/%71stash",
+  ])("rejects consumer path %s", (path) => {
+    expect(parseQStashConfig({ ...ENV, PAYMENT_SCHEDULER_CONSUMER_URL: `https://api.example.test${path}` }))
+      .toEqual({ ok: false, invalid: ["PAYMENT_SCHEDULER_CONSUMER_URL"] });
   });
 
   it("fails closed and names invalid keys without echoing values", () => {

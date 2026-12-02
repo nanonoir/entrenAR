@@ -1,3 +1,5 @@
+import { SCHEDULER_QSTASH_PATH } from "./scheduler.routes";
+
 /**
  * Upstash QStash scheduler configuration. Independent from AppConfig: it fails closed, so any missing or invalid
  * value yields a disabled result and no scheduling or consumer verification is possible.
@@ -61,7 +63,7 @@ export function parseQStashConfig(env: Readonly<Record<string, string | undefine
   }
 
   const consumer = parseHttpsUrl(present(env[QSTASH_ENV.CONSUMER_URL]));
-  if (!consumer || consumer.pathname === "/") invalid.push(QSTASH_ENV.CONSUMER_URL);
+  if (!consumer || consumer.pathname !== SCHEDULER_QSTASH_PATH) invalid.push(QSTASH_ENV.CONSUMER_URL);
 
   if (invalid.length > 0 || !token || !currentSigningKey || !nextSigningKey || !originUrl || !consumer) {
     return { ok: false, invalid };
