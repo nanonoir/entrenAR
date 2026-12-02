@@ -158,13 +158,14 @@ describe("demo inventory history", () => {
 });
 
 describe("demo coupons", () => {
-  it("lists only synthetic coupons, excludes real redemptions from usage and hides history actors", async () => {
+  it("lists only synthetic coupons, hides real redemption counts and timestamps, and redacts history actors", async () => {
+    const realRedemptionAt = new Date("2026-01-02T12:34:56.000Z");
     const redemptions = [
       { order: { id: `${NAMESPACE}order`, number: "CRM-DEMO-ORDER-1" } },
       { order: { id: `${CANARY}-order`, number: "ORDER-2" } },
     ];
     const coupon = {
-      id: `${NAMESPACE}coupon`, code: "CRM-DEMO-COUPON-1", createdAt, updatedAt: createdAt, deletedAt: null, status: "ACTIVE", discountType: "PERCENTAGE",
+      id: `${NAMESPACE}coupon`, code: "CRM-DEMO-COUPON-1", createdAt, updatedAt: realRedemptionAt, deletedAt: null, status: "ACTIVE", discountType: "PERCENTAGE",
       discountValue: "10", targetType: "ALL_STORE", canCombineWithPromotions: true, includeShippingCost: false, minimumCartAmount: "0", usageCount: redemptions.length,
       customerLimitType: "UNLIMITED", customerUsageLimit: null, dateLimitType: "UNLIMITED", startDate: null, endDate: null, maxDiscountType: "NONE", maxDiscountAmount: null,
       totalUsageLimitType: "UNLIMITED", totalUsageLimit: null, categories: [], products: [],
@@ -172,27 +173,27 @@ describe("demo coupons", () => {
     };
     const findMany = jest.fn(async ({ select }: {
       where: object;
-      select: { usageCount: boolean; _count?: { select: { redemptions: { where: { order: typeof DEMO_ORDER_WHERE } } } } };
+      select: { updatedAt: boolean; usageCount: boolean; _count?: { select: { redemptions: { where: { order: typeof DEMO_ORDER_WHERE } } } } };
     }) => {
       if (select.usageCount) return [coupon];
       const where = select._count?.select.redemptions.where.order;
       const count = redemptions.filter(({ order }) => !where || (
         order.id.startsWith(where.id.startsWith) && order.number.startsWith(where.number.startsWith)
       )).length;
-      return [{ ...coupon, usageCount: undefined, _count: { redemptions: count } }];
+      return [{ ...coupon, updatedAt: select.updatedAt ? coupon.updatedAt : undefined, usageCount: undefined, _count: { redemptions: count } }];
     });
     const repository = new CommerceRepository({ coupon: { findMany } } as unknown as PrismaService);
     const controller = new DiscountsController(new DiscountService(repository));
 
     const demo = await controller.coupons(request("demo"));
     expect(JSON.stringify(demo)).not.toContain(CANARY);
-    expect(demo[0]).toMatchObject({ code: "CRM-DEMO-COUPON-1", usageCount: 1, history: [{ userName: "System" }] });
+    expect(demo[0]).toMatchObject({ code: "CRM-DEMO-COUPON-1", usageCount: 1, updatedAt: createdAt.toISOString(), history: [{ userName: "System" }] });
     expect(findMany.mock.calls[0]?.[0].where).toEqual({ id: { startsWith: NAMESPACE }, code: { startsWith: "CRM-DEMO-COUPON-" }, deletedAt: null });
-    expect(findMany.mock.calls[0]?.[0].select).toMatchObject({ usageCount: false, _count: { select: { redemptions: { where: { order: DEMO_ORDER_WHERE } } } } });
+    expect(findMany.mock.calls[0]?.[0].select).toMatchObject({ updatedAt: false, usageCount: false, _count: { select: { redemptions: { where: { order: DEMO_ORDER_WHERE } } } } });
 
     const owner = await controller.coupons(request("owner"));
     expect(JSON.stringify(owner)).toContain(CANARY);
-    expect(owner[0]?.usageCount).toBe(2);
+    expect(owner[0]).toMatchObject({ usageCount: 2, updatedAt: realRedemptionAt.toISOString() });
     expect(findMany.mock.calls[1]?.[0].where).toEqual({ deletedAt: null });
   });
 });

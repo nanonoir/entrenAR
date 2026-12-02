@@ -416,12 +416,14 @@ export class CommerceRepository {
       orderBy: [{ createdAt: "asc" }, { id: "asc" }],
       select: {
         ...couponSelect,
+        updatedAt: false,
         usageCount: false,
         _count: { select: { redemptions: { where: { order: DEMO_ORDER_WHERE } } } },
       },
       where: { ...DEMO_COUPON_WHERE, deletedAt: null },
     });
-    return records.map(({ _count, ...coupon }) => ({ ...coupon, usageCount: _count.redemptions }));
+    // Checkout also touches updatedAt on real redemptions. Keep the demo timestamp stable.
+    return records.map(({ _count, ...coupon }) => ({ ...coupon, updatedAt: coupon.createdAt, usageCount: _count.redemptions }));
   }
 
   async couponById(transaction: TransactionClient, id: string): Promise<CouponRecord | null> {
