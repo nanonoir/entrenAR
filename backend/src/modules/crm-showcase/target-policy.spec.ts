@@ -1,5 +1,5 @@
 import { identifyDatabaseTarget } from "../catalog-scraper/operations/database-target";
-import { authorizeTarget, type ShowcaseAuthorization } from "./target-policy";
+import { assertNeonRuntime, authorizeTarget, neonProvenance, NEON_EXTRA_KEYS, NEON_RELEASE_PURPOSE, parseNeonEvidence, type ShowcaseAuthorization } from "./target-policy";
 import { parseShowcaseArguments } from "./crm-showcase.command";
 import { assertBaselinePrerequisites, type Baseline } from "./crm-showcase.service";
 
@@ -51,6 +51,55 @@ describe("CRM showcase CLI arguments", () => {
   });
   it.each(["2026-10-09", "invalid", "2026-02-30T15:00:00Z", "2026-10-09T15:00:00-03:00"])("rejects ambiguous reference %s", (value) => {
     expect(() => parseShowcaseArguments(args.map((item) => item === "2026-10-09T15:00:00Z" ? value : item))).toThrow();
+  });
+});
+
+describe("Neon release purpose evidence", () => {
+  const fingerprint = "f".repeat(64);
+  const manifest = () => ({
+    releaseRef: "release-1", baselineDigest: "b".repeat(64), backupSha256: "d".repeat(64),
+    restoreEvidence: { verified: true, dumpSha256: "d".repeat(64), sourceBaselineDigest: "b".repeat(64), restoredBaselineDigest: "b".repeat(64), restoreFingerprint: "e".repeat(64), description: "Private dump restored to a disposable instance." },
+  });
+  const importEvidence = { runId: "run-1", targetFingerprint: fingerprint, manifestSha256: "a".repeat(64), counts: { products: 686, variants: 700 } };
+  const runCounts = { images: 4254, categoryLinks: 900 };
+  const target = (change: object = {}, imported: object = {}) => ({ fingerprint, manifest: { ...manifest(), ...change }, importEvidence: { ...importEvidence, ...imported } }) as never;
+  it("accepts complete evidence bound to the target and takes import provenance from the guard", () => {
+    const result = parseNeonEvidence(target(), runCounts);
+    expect(result.baselineDigest).toBe("b".repeat(64));
+    expect(result.importEvidence).toEqual({ ...importEvidence, counts: { products: 686, variants: 700, images: 4254, categoryLinks: 900 } });
+  });
+  it.each([
+    ["missing backup digest", { backupSha256: undefined }, {}, runCounts],
+    ["unverified restore", { restoreEvidence: { ...manifest().restoreEvidence, verified: false } }, {}, runCounts],
+    ["restore of another dump", { restoreEvidence: { ...manifest().restoreEvidence, dumpSha256: "9".repeat(64) } }, {}, runCounts],
+    ["restore of another baseline", { restoreEvidence: { ...manifest().restoreEvidence, restoredBaselineDigest: "9".repeat(64) } }, {}, runCounts],
+    ["restore onto the release target", { restoreEvidence: { ...manifest().restoreEvidence, restoreFingerprint: fingerprint } }, {}, runCounts],
+    ["foreign import evidence", {}, { targetFingerprint: "1".repeat(64) }, runCounts],
+    ["missing run image count", {}, {}, { images: 0, categoryLinks: 900 }],
+  ])("rejects %s", (_name, change, imported, counts) => {
+    expect(() => parseNeonEvidence(target(change, imported), counts)).toThrow("Neon showcase release rejected");
+  });
+  it("no longer accepts a manifest-supplied import receipt", () => {
+    expect(NEON_EXTRA_KEYS).not.toContain("importReceipt");
+  });
+  it("rejects NODE_ENV=production and leaves the local policies closed to this purpose", () => {
+    expect(() => assertNeonRuntime("production")).toThrow("rejected");
+    expect(() => assertNeonRuntime(" Production ")).toThrow("rejected");
+    expect(() => assertNeonRuntime("test")).not.toThrow();
+    const neonUrl = "postgresql://owner:private@ep-cool-123456.us-east-2.aws.neon.tech/showcase?sslmode=verify-full";
+    expect(() => authorizeTarget(neonUrl, { purpose: NEON_RELEASE_PURPOSE }, "test")).toThrow();
+    expect(() => authorizeTarget(URL_VALUE, { ...authorization(), purpose: NEON_RELEASE_PURPOSE }, "test")).toThrow();
+  });
+  it("persists credential-free provenance", () => {
+    expect(JSON.stringify(neonProvenance(fingerprint, parseNeonEvidence(target(), runCounts)))).not.toMatch(/postgres|password|@/i);
+  });
+  it("keeps the CLI interface and adds only confirmation and CA options", () => {
+    const args = ["--seed", "demo", "--reference-date", "2026-10-09T15:00:00Z", "--authorization", "private.json"];
+    expect(parseShowcaseArguments([...args, "--confirm-db-fingerprint", fingerprint]).confirmFingerprint).toBe(fingerprint);
+    expect(() => parseShowcaseArguments([...args, "--confirm-db-fingerprint", fingerprint, "--confirm-db-fingerprint", fingerprint])).toThrow();
+    expect(() => parseShowcaseArguments([...args, "--database-url", "x"])).toThrow();
+    expect(parseShowcaseArguments([...args, "--run-root", "runs"]).runRoot).toBe("runs");
+    expect(() => parseShowcaseArguments([...args, "--run-root", "a", "--run-root", "b"])).toThrow();
   });
 });
 

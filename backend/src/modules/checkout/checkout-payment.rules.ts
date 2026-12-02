@@ -43,7 +43,7 @@ export class CheckoutPaymentRules {
   ) {}
 
   /** Card payments are offered only when the Mercado Pago integration is configured and its circuit is closed. */
-  private mercadoPagoConfigured(): boolean {
+  protected mercadoPagoConfigured(): boolean {
     const mercadoPago = this.config?.get("mercadoPago", { infer: true });
     return mercadoPago !== undefined && !this.circuit?.isOpen()
       && (!this.showcase() || showcaseAllowsNewCardPayments(mercadoPago));

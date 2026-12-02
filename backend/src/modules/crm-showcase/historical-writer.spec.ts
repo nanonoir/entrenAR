@@ -3,7 +3,10 @@ import { Prisma } from "../../generated/prisma/client";
 import { StockMode } from "../../generated/prisma/enums";
 import { CatalogRepository } from "../catalog/catalog.repository";
 import { InventoryRepository } from "../inventory/inventory.repository";
-import { HistoricalWriter } from "./historical-writer";
+import { CommerceRepository } from "../commerce/commerce.repository";
+import { CheckoutPaymentRules } from "../checkout/checkout-payment.rules";
+import { CheckoutQuoteService } from "../checkout/checkout-quote.service";
+import { HistoricalPaymentRules, HistoricalWriter } from "./historical-writer";
 import { assembleScenario, SHOWCASE_COUNTS } from "./scenario";
 
 interface QuoteTarget { id: string; quantity: number | null; }
@@ -13,6 +16,46 @@ interface WriterTestSeam {
   session: (...args: unknown[]) => Promise<unknown>;
   verifyBalances: (...args: unknown[]) => Promise<void>;
 }
+
+describe("CLI-only historical payment projection", () => {
+  const record = (id: string, extra: object = {}) => ({ id, name: id, description: "d", logoSrc: "/x.svg", acceptedMethods: [], options: [{ id: "mp-instant", salesIn: "now", receiveIn: "now", fee: "6.29%" }], status: "ACTIVE", selectedOptionId: "mp-instant", bankConfig: null, updatedAt: new Date(0), createdAt: new Date(0), ...extra });
+  const commerce = (records: object[]) => ({ checkoutPaymentMethods: jest.fn().mockResolvedValue(records) }) as unknown as CommerceRepository;
+  const tx = {} as Prisma.TransactionClient;
+
+  it("keeps public payment rules fail-closed without runtime configuration", async () => {
+    const rules = new CheckoutPaymentRules(commerce([record("mercado-pago")]));
+    await expect(rules.calculate(tx, {}, false)).resolves.toMatchObject({ paymentMethods: [] });
+  });
+
+  it("projects the active Mercado Pago row and selects its configured option without credentials", async () => {
+    const rules = new HistoricalPaymentRules(commerce([record("mercado-pago")]));
+    const result = await rules.calculate(tx, { paymentMethodId: "mercado-pago" }, true);
+    expect(result.selectedPayment).toMatchObject({ method: { id: "mercado-pago" }, option: { id: "mp-instant" } });
+    expect(rules.paymentMethodSnapshot(result.selectedPayment!)).toMatchObject({ id: "mercado-pago", option: { id: "mp-instant" } });
+  });
+
+  it("does not project an inactive row", async () => {
+    const rules = new HistoricalPaymentRules(commerce([]));
+    await expect(rules.calculate(tx, {}, false)).resolves.toMatchObject({ paymentMethods: [] });
+  });
+
+  function writer(methods: object[]) {
+    const quote = jest.spyOn(CheckoutQuoteService.prototype, "calculateQuote").mockResolvedValue({ paymentMethods: methods, shippingOptions: [{ id: "andreani:envío-a-domicilio" }], pickupPoints: [{ id: "retiro-principal" }] } as never);
+    const target = new HistoricalWriter({} as PrismaService, { historicalPayment: true }) as unknown as { calculate: (...args: unknown[]) => Promise<{ input: { paymentMethodId: string; paymentOptionId: string } }> };
+    const scenario = assembleScenario({ seed: "s", referenceDate: new Date("2026-12-03T12:00:00Z") });
+    const variant = { id: "v", productId: "p" };
+    return { quote, run: () => target.calculate(tx, scenario, variant, 0, new Date("2026-12-02T12:00:00Z"), false) };
+  }
+  afterEach(() => jest.restoreAllMocks());
+
+  it("requires exactly Mercado Pago with mp-instant for every historical row", async () => {
+    const ok = { id: "mercado-pago", selectedOptionId: "mp-instant", options: [{ id: "mp-instant" }] };
+    expect((await writer([ok]).run()).input).toMatchObject({ paymentMethodId: "mercado-pago", paymentOptionId: "mp-instant" });
+    await expect(writer([ok, { ...ok, id: "stripe" }]).run()).rejects.toThrow("only Mercado Pago");
+    await expect(writer([{ ...ok, id: "bank-transfer" }]).run()).rejects.toThrow("only Mercado Pago");
+    await expect(writer([{ ...ok, selectedOptionId: "mp-10-days", options: [{ id: "mp-10-days" }] }]).run()).rejects.toThrow("only Mercado Pago");
+  });
+});
 
 describe("HistoricalWriter receipt-funded quote validation", () => {
   afterEach(() => jest.restoreAllMocks());
