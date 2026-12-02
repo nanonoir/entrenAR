@@ -21,10 +21,26 @@ import { PaymentsRepository } from "./payments.repository";
 export const RECONCILE_HTTP_CONCURRENCY = 4;
 const NONPAYABLE_ATTEMPT_STATUSES: readonly PaymentAttemptStatus[] = [PaymentAttemptStatus.REJECTED, PaymentAttemptStatus.CANCELLED, PaymentAttemptStatus.EXPIRED];
 const FINANCIAL_ATTEMPT_STATUSES: readonly PaymentAttemptStatus[] = [PaymentAttemptStatus.APPROVED, PaymentAttemptStatus.PARTIALLY_REFUNDED];
+const PENDING_RECONCILE_STATUSES: readonly PaymentAttemptStatus[] = [PaymentAttemptStatus.PROCESSING, PaymentAttemptStatus.ACTION_REQUIRED, PaymentAttemptStatus.UNKNOWN];
+const PENDING_RECONCILE_DUE = Prisma.sql`"status" IN (${Prisma.join(PENDING_RECONCILE_STATUSES.map((status) => Prisma.sql`${status}::"PaymentAttemptStatus"`))})
+  AND "nextReconcileAt" <= (clock_timestamp() AT TIME ZONE 'UTC')`;
 
 export type ReconcileKind = "financial" | "pending";
 export type ReconcileOutcome = "applied" | "failed" | "stale" | "unresolved";
 export type ExpiryOutcome = "postponed" | "released" | "skipped";
+
+const UNSETTLED_FOR_EXPIRY: readonly PaymentAttemptStatus[] = [PaymentAttemptStatus.SUBMITTING, PaymentAttemptStatus.UNKNOWN, PaymentAttemptStatus.PROCESSING, PaymentAttemptStatus.ACTION_REQUIRED];
+
+export type AttemptReconcileResult =
+  | { outcome: "settled" }
+  | { nextReconcileAt: Date; outcome: "not_due" }
+  | { nextReconcileAt: Date | null; outcome: ReconcileOutcome | "leased"; reconcileLeaseUntil: Date | null };
+
+const scheduledAttemptState = { nextReconcileAt: true, reconcileLeaseUntil: true, status: true } as const;
+
+export type OrderExpiryResult =
+  | { outcome: "released" | "skipped" | "postponed" | "blocked" }
+  | { outcome: "not_due"; retryUntil: Date };
 
 export type ProviderOrderLocation = { kind: "found"; providerOrderId: string } | { kind: "absent" } | { kind: "unresolved" };
 
@@ -53,8 +69,7 @@ export class PaymentReconciliationService {
   async claimDue(kind: ReconcileKind, limit: number): Promise<ClaimedAttempt[]> {
     const bounded = Math.min(Math.max(limit, 1), 20);
     const due = kind === "pending"
-      ? Prisma.sql`"status" IN ('PROCESSING'::"PaymentAttemptStatus", 'ACTION_REQUIRED'::"PaymentAttemptStatus", 'UNKNOWN'::"PaymentAttemptStatus")
-          AND "nextReconcileAt" <= (clock_timestamp() AT TIME ZONE 'UTC')`
+      ? PENDING_RECONCILE_DUE
       : Prisma.sql`"status" IN ('APPROVED'::"PaymentAttemptStatus", 'PARTIALLY_REFUNDED'::"PaymentAttemptStatus")
           AND "providerOrderId" IS NOT NULL
           AND ("nextReconcileAt" <= (clock_timestamp() AT TIME ZONE 'UTC')
@@ -76,6 +91,45 @@ export class PaymentReconciliationService {
       )
       RETURNING "id", "providerOrderId", "reconcileFence"
     `);
+  }
+
+  /**
+   * Targeted claim for a durable wake-up. Its own deadline is only a hint: the attempt's persisted deadline
+   * must be due against the database clock. Post-approval reads belong to the separate financial sweep.
+   */
+  async claimAttempt(attemptId: string): Promise<ClaimedAttempt | null> {
+    const rows = await this.prisma.$queryRaw<ClaimedAttempt[]>(Prisma.sql`
+      UPDATE "PaymentAttempt"
+      SET "reconcileLeaseUntil" = (clock_timestamp() AT TIME ZONE 'UTC') + make_interval(secs => ${RECONCILE_LEASE_SECONDS}),
+          "reconcileFence" = "reconcileFence" + 1,
+          "updatedAt" = (clock_timestamp() AT TIME ZONE 'UTC')
+      WHERE "id" IN (
+        SELECT "id" FROM "PaymentAttempt"
+        WHERE "id" = ${attemptId}
+          AND ${PENDING_RECONCILE_DUE}
+          AND ("reconcileLeaseUntil" IS NULL OR "reconcileLeaseUntil" < (clock_timestamp() AT TIME ZONE 'UTC'))
+        FOR UPDATE SKIP LOCKED
+      )
+      RETURNING "id", "providerOrderId", "reconcileFence"
+    `);
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Reconciles one attempt for a scheduled wake-up without creating a provider order or releasing stock.
+   * Reports the persisted next read, including any backoff written after a provider failure.
+   */
+  async reconcileAttempt(attemptId: string): Promise<AttemptReconcileResult> {
+    const claim = await this.claimAttempt(attemptId);
+    const outcome = claim ? await this.reconcileClaimed(claim) : "leased";
+    const row = await this.prisma.paymentAttempt.findUnique({ select: scheduledAttemptState, where: { id: attemptId } });
+    if (!row || !PENDING_RECONCILE_STATUSES.includes(row.status)) return { outcome: "settled" };
+
+    const { nextReconcileAt, reconcileLeaseUntil } = row;
+    if (!claim && nextReconcileAt && nextReconcileAt > await this.repository.databaseNow()) {
+      return { nextReconcileAt, outcome: "not_due" };
+    }
+    return { nextReconcileAt, outcome, reconcileLeaseUntil };
   }
 
   /** Claims and reconciles due attempts with a bounded HTTP concurrency. */
@@ -172,6 +226,39 @@ export class PaymentReconciliationService {
     } catch (error) {
       // The lease simply expires and the sweep reclaims it.
       this.logger.warn(JSON.stringify({ attemptId: claim.id, error: describe(error), event: "payment_reconcile_release_failed" }));
+    }
+  }
+
+  /**
+   * Expiry for one order, for a scheduled wake-up. Same guards as `expireDue`; the order lock inside
+   * `expireUnpaid` still decides. `not_due` carries the persisted deadline; `blocked` means an attempt is still
+   * unsettled, so stock stays held; `postponed` is a provider/read failure (nothing released); `skipped` means
+   * there is nothing left to expire (paid, cancelled, retried or not an unpaid MercadoPago order).
+   */
+  async expireOrder(orderId: string): Promise<OrderExpiryResult> {
+    const now = await this.repository.databaseNow();
+    const payment = await this.prisma.orderPayment.findUnique({
+      select: { attempts: { select: { id: true, providerOrderId: true, status: true } }, order: { select: { status: true } }, provider: true, retryUntil: true, status: true },
+      where: { orderId },
+    });
+    if (!payment || payment.provider !== PaymentProvider.MERCADOPAGO || payment.status !== PaymentStatus.PENDING || payment.order.status !== OrderStatus.PENDING) {
+      return { outcome: "skipped" };
+    }
+    if (payment.attempts.some((attempt) => UNSETTLED_FOR_EXPIRY.includes(attempt.status))) return { outcome: "blocked" };
+    // No window means a payment is still being worked on elsewhere; the retry window reschedules expiry.
+    if (payment.retryUntil === null) return { outcome: "skipped" };
+    if (payment.retryUntil.getTime() > now.getTime()) return { outcome: "not_due", retryUntil: payment.retryUntil };
+
+    try {
+      for (const attempt of payment.attempts) {
+        if (!attempt.providerOrderId || !NONPAYABLE_ATTEMPT_STATUSES.includes(attempt.status)) continue;
+        const observation = await this.port.getOrder(attempt.providerOrderId);
+        await this.reducer.applyObservation(attempt.id, observation);
+      }
+      return { outcome: (await this.reducer.expireUnpaid(orderId)) ? "released" : "skipped" };
+    } catch (error) {
+      this.logger.warn(JSON.stringify({ error: describe(error), event: "payment_expiry_postponed", orderId }));
+      return { outcome: "postponed" };
     }
   }
 

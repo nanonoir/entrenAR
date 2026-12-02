@@ -269,6 +269,48 @@ describe("Mercado Pago expiry and reconciliation (PostgreSQL integration, mocked
     expect(await restorationsOf(scenario.variantId)).toBe(0);
   });
 
+  it("requires a due attempt deadline and respects persisted Retry-After on repeated targeted wake-ups", async () => {
+    const { attemptId } = await createScenario({ attemptStatus: PaymentAttemptStatus.PROCESSING, providerOrderId: `ORD-due-${suffix}` });
+    const where = { id: attemptId };
+    expect(await reconciliation.claimAttempt(attemptId)).toBeNull();
+
+    const [{ now }] = await prisma.$queryRaw<[{ now: Date }]>`SELECT clock_timestamp() AS "now"`;
+    const future = new Date(now.getTime() + MINUTE);
+    await prisma.paymentAttempt.update({ data: { nextReconcileAt: future }, where });
+    expect(await reconciliation.reconcileAttempt(attemptId)).toEqual({ nextReconcileAt: future, outcome: "not_due" });
+    expect(port.getOrder).not.toHaveBeenCalled();
+
+    port.getOrder.mockRejectedValue(new MercadoPagoOrdersError("down", {
+      category: MERCADOPAGO_ERROR_CATEGORY.TRANSIENT, retryAfterSeconds: 600,
+    }));
+    await prisma.paymentAttempt.update({ data: { nextReconcileAt: now }, where });
+    const first = await reconciliation.reconcileAttempt(attemptId);
+    const row = await prisma.paymentAttempt.findUniqueOrThrow({ where });
+    expect(row.nextReconcileAt!.getTime()).toBeGreaterThanOrEqual(now.getTime() + 10 * MINUTE);
+    expect(first).toEqual({ nextReconcileAt: row.nextReconcileAt, outcome: "failed", reconcileLeaseUntil: null });
+    expect(await reconciliation.reconcileAttempt(attemptId)).toEqual({ nextReconcileAt: row.nextReconcileAt, outcome: "not_due" });
+    expect(port.getOrder).toHaveBeenCalledTimes(1);
+  });
+
+  it("finishes the targeted attempt on approval while keeping its financial sweep deadline", async () => {
+    const scenario = await createScenario({ attemptStatus: PaymentAttemptStatus.PROCESSING, nextReconcileAt: new Date(0) });
+    const where = { id: scenario.attemptId };
+    const accredited = providerOrder(processedAccreditedOrder, scenario.orderId);
+    await prisma.paymentAttempt.update({ data: { providerOrderId: accredited.id }, where });
+    port.getOrder.mockResolvedValue(accredited);
+
+    expect(await reconciliation.reconcileAttempt(scenario.attemptId)).toEqual({ outcome: "settled" });
+    const row = await prisma.paymentAttempt.findUniqueOrThrow({ where });
+    expect(row.status).toBe(PaymentAttemptStatus.APPROVED);
+    expect(row.nextReconcileAt!.getTime()).toBeGreaterThanOrEqual(row.outcomeAt!.getTime() + 24 * 60 * MINUTE);
+    expect(await reconciliation.claimDue("financial", 20)).not.toContainEqual(expect.objectContaining({ id: row.id }));
+
+    await prisma.paymentAttempt.update({ data: { nextReconcileAt: new Date(0) }, where });
+    expect(await reconciliation.reconcileAttempt(row.id)).toEqual({ outcome: "settled" });
+    expect(port.getOrder).toHaveBeenCalledTimes(1);
+    expect(await reconciliation.claimDue("financial", 20)).toContainEqual(expect.objectContaining({ id: row.id }));
+  });
+
   it("claims disjoint due attempts with SKIP LOCKED, takes over expired leases and refuses stale fences", async () => {
     const created = [];
     for (let index = 0; index < 4; index += 1) {

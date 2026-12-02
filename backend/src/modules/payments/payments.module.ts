@@ -18,6 +18,7 @@ import { PaymentStatusService } from "./payment-status.service";
 import { PaymentsController } from "./payments.controller";
 import { PaymentsRepository } from "./payments.repository";
 import { PaymentsTransaction } from "./payments-transaction";
+import { PaymentExpiryHandler, PaymentReconcileHandler } from "./scheduling/payment-scheduled-work.handlers";
 import { ScheduledWorkRepository } from "./scheduling/scheduled-work.repository";
 import { ScheduledWorkRunner } from "./scheduling/scheduled-work.runner";
 import { loadSchedulerRuntime, type SchedulerRuntime } from "./scheduling/scheduler.config";
@@ -54,8 +55,15 @@ import { ShowcaseResetService } from "../showcase-reset/showcase-reset.service";
     PaymentsTransaction,
     ScheduledWorkRepository,
     { provide: SCHEDULER_RUNTIME, useFactory: () => loadSchedulerRuntime(process.env) },
-    // Domain handlers (expire/reconcile/reset) replace this empty registry; none exist yet.
-    { provide: SCHEDULED_WORK_HANDLERS, useValue: {} satisfies ScheduledWorkHandlers },
+    // Expire/reconcile handlers only run once the scheduler is configured (QStash config present). Reset has its own cron gate.
+    {
+      inject: [PaymentReconciliationService, PaymentsRepository],
+      provide: SCHEDULED_WORK_HANDLERS,
+      useFactory: (reconciliation: PaymentReconciliationService, repository: PaymentsRepository): ScheduledWorkHandlers => ({
+        expire: new PaymentExpiryHandler(reconciliation, repository),
+        reconcile: new PaymentReconcileHandler(reconciliation, repository),
+      }),
+    },
     // The daily cron reaches the reset only through this port; it runs solely behind SHOWCASE_RESET_CRON_ENABLED.
     { provide: SHOWCASE_RESET_RUNNER, useExisting: ShowcaseResetService },
     {

@@ -1,0 +1,83 @@
+import {
+  PaymentExpiryHandler,
+  PaymentReconcileHandler,
+  SCHEDULED_EXPIRY_BLOCKED_DELAY_MS,
+  SCHEDULED_EXPIRY_POSTPONED_DELAY_MS,
+  SCHEDULED_RECONCILE_BUSY_DELAY_MS,
+  SCHEDULED_RECONCILE_FAILURE_DELAY_MS,
+} from "./payment-scheduled-work.handlers";
+import type { ScheduledWorkClaim } from "./scheduled-work.repository";
+
+const NOW = new Date("2026-10-21T12:00:00.000Z");
+const claim = (kind: "expire" | "reconcile", subjectKey: string): ScheduledWorkClaim => ({
+  attempts: 1, deadline: NOW, generation: 2, id: "work-id-0123456789", kind, leaseFence: 3, subjectKey,
+});
+const after = (ms: number) => new Date(NOW.getTime() + ms);
+
+describe("PaymentExpiryHandler", () => {
+  const build = (result: unknown) => {
+    const reconciliation = { expireOrder: jest.fn().mockResolvedValue(result) };
+    return { handler: new PaymentExpiryHandler(reconciliation, { databaseNow: async () => NOW }), reconciliation };
+  };
+
+  it.each(["released", "skipped"])("completes on %s using the order key", async (outcome) => {
+    const { handler, reconciliation } = build({ outcome });
+    expect(await handler.handle(claim("expire", "order-1"))).toEqual({ type: "done" });
+    expect(reconciliation.expireOrder).toHaveBeenCalledWith("order-1");
+  });
+
+  it("waits for the persisted deadline when the window moved", async () => {
+    const retryUntil = after(3_600_000);
+    const { handler } = build({ outcome: "not_due", retryUntil });
+    expect(await handler.handle(claim("expire", "order-1"))).toEqual({ at: retryUntil, reason: "not_due", type: "retry" });
+  });
+
+  it("keeps stock held and retries while an attempt is unsettled", async () => {
+    const { handler } = build({ outcome: "blocked" });
+    expect(await handler.handle(claim("expire", "order-1"))).toMatchObject({ at: after(SCHEDULED_EXPIRY_BLOCKED_DELAY_MS), type: "retry" });
+  });
+
+  it("retries a postponed release and lets reconciliation errors reach the runner", async () => {
+    const { handler, reconciliation } = build({ outcome: "postponed" });
+    expect(await handler.handle(claim("expire", "order-1"))).toMatchObject({ at: after(SCHEDULED_EXPIRY_POSTPONED_DELAY_MS), type: "retry" });
+    reconciliation.expireOrder.mockRejectedValue(new Error("db down"));
+    await expect(handler.handle(claim("expire", "order-1"))).rejects.toThrow("db down");
+  });
+});
+
+describe("PaymentReconcileHandler", () => {
+  const build = (result: unknown) => {
+    const reconciliation = { reconcileAttempt: jest.fn().mockResolvedValue(result) };
+    return { handler: new PaymentReconcileHandler(reconciliation, { databaseNow: async () => NOW }), reconciliation };
+  };
+
+  it("completes when the attempt is settled", async () => {
+    const settled = build({ outcome: "settled" });
+    expect(await settled.handler.handle(claim("reconcile", "attempt-1"))).toEqual({ type: "done" });
+    expect(settled.reconciliation.reconcileAttempt).toHaveBeenCalledWith("attempt-1");
+  });
+
+  it.each([["applied", 30_000], ["not_due", 30_000], ["stale", 120_000], ["failed", 600_000], ["unresolved", 30_000]])(
+    "follows the persisted cadence or backoff for %s",
+    async (outcome, ms) => {
+      const at = after(ms);
+      expect(await build({ nextReconcileAt: at, outcome }).handler.handle(claim("reconcile", "a"))).toMatchObject({ at, type: "retry" });
+    },
+  );
+
+  it("falls back to a DB-relative retry if the attempt is open without a usable deadline", async () => {
+    expect(await build({ nextReconcileAt: null, outcome: "applied" }).handler.handle(claim("reconcile", "a")))
+      .toMatchObject({ at: after(SCHEDULED_RECONCILE_BUSY_DELAY_MS), type: "retry" });
+  });
+
+  it.each(["failed", "unresolved"])("keeps %s work open and never fails it terminally", async (outcome) => {
+    const result = await build({ nextReconcileAt: null, outcome }).handler.handle(claim("reconcile", "a"));
+    expect(result).toMatchObject({ at: after(SCHEDULED_RECONCILE_FAILURE_DELAY_MS), type: "retry" });
+  });
+
+  it("retries when another lease holds the attempt", async () => {
+    const reconcileLeaseUntil = after(30_000);
+    expect(await build({ nextReconcileAt: NOW, outcome: "leased", reconcileLeaseUntil }).handler.handle(claim("reconcile", "a")))
+      .toEqual({ at: reconcileLeaseUntil, reason: "leased", type: "retry" });
+  });
+});

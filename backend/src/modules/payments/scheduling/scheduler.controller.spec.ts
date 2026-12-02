@@ -13,7 +13,7 @@ import { QSTASH_MAX_BODY_BYTES } from "./qstash.verifier";
 import { ScheduledWorkRepository } from "./scheduled-work.repository";
 import type { ScheduledWorkRunner } from "./scheduled-work.runner";
 import { loadSchedulerRuntime, type SchedulerRuntime } from "./scheduler.config";
-import { SCHEDULER_RUNTIME, SchedulerController, type ScheduledWorkHandlers } from "./scheduler.controller";
+import { SCHEDULED_WORK_HANDLERS, SCHEDULER_RUNTIME, SchedulerController, type ScheduledWorkHandlers } from "./scheduler.controller";
 
 const SECRET = "s".repeat(32);
 const QSTASH_ENV = {
@@ -256,7 +256,9 @@ describe("SchedulerController HTTP wiring", () => {
     })
       .overrideProvider(PrismaService).useValue({})
       .overrideProvider(ScheduledWorkRepository).useValue(repository)
-      .overrideProvider(SCHEDULER_RUNTIME).useValue(loadSchedulerRuntime(QSTASH_ENV));
+      .overrideProvider(SCHEDULER_RUNTIME).useValue(loadSchedulerRuntime(QSTASH_ENV))
+      // Transport test: keep the database untouched by recovery regardless of the domain handlers.
+      .overrideProvider(SCHEDULED_WORK_HANDLERS).useValue({});
     const app = (await fixture.compile()).createNestApplication({ bodyParser: false, logger: false });
     const request = globalThis.fetch;
     const outboundFetch = jest.spyOn(globalThis, "fetch").mockRejectedValue(new Error("External HTTP disabled for this test"));

@@ -6,7 +6,7 @@ function harness() {
   const now = new Date("2026-10-21T12:00:00.000Z");
   const prisma = {
     $queryRaw: jest.fn(),
-    orderPayment: { findMany: jest.fn().mockResolvedValue([]) },
+    orderPayment: { findMany: jest.fn().mockResolvedValue([]), findUnique: jest.fn() },
     paymentAttempt: {
       findMany: jest.fn().mockResolvedValue([]),
       findUnique: jest.fn(),
@@ -112,5 +112,102 @@ describe("PaymentReconciliationService", () => {
     expect(port.getOrder).toHaveBeenCalledWith("ORD1");
     expect(reducer.applyObservation).toHaveBeenCalledWith("a1", { id: "ORD1" });
     expect(reducer.expireUnpaid).toHaveBeenCalledWith("order-1");
+  });
+
+  describe("expireOrder", () => {
+    const payment = (over: Record<string, unknown> = {}) => ({
+      attempts: [{ id: "a1", providerOrderId: "ORD1", status: PaymentAttemptStatus.REJECTED }],
+      order: { status: "PENDING" },
+      provider: "MERCADOPAGO",
+      retryUntil: new Date("2026-10-21T11:00:00.000Z"),
+      status: "PENDING",
+      ...over,
+    });
+
+    it("skips orders that are gone, paid or cancelled", async () => {
+      const { prisma, reducer, service } = harness();
+      prisma.orderPayment.findUnique.mockResolvedValueOnce(null).mockResolvedValueOnce(payment({ status: "PAID" })).mockResolvedValueOnce(payment({ order: { status: "CANCELLED" } }));
+      expect(await service.expireOrder("o")).toEqual({ outcome: "skipped" });
+      expect(await service.expireOrder("o")).toEqual({ outcome: "skipped" });
+      expect(await service.expireOrder("o")).toEqual({ outcome: "skipped" });
+      expect(reducer.expireUnpaid).not.toHaveBeenCalled();
+    });
+
+    it("never releases while an attempt is unsettled or the window is still open", async () => {
+      const { port, prisma, reducer, service } = harness();
+      const retryUntil = new Date("2026-10-21T13:00:00.000Z");
+      prisma.orderPayment.findUnique
+        .mockResolvedValueOnce(payment({ attempts: [{ id: "a1", providerOrderId: null, status: PaymentAttemptStatus.UNKNOWN }] }))
+        .mockResolvedValueOnce(payment({ retryUntil }));
+      expect(await service.expireOrder("o")).toEqual({ outcome: "blocked" });
+      expect(await service.expireOrder("o")).toEqual({ outcome: "not_due", retryUntil });
+      expect(port.getOrder).not.toHaveBeenCalled();
+      expect(reducer.expireUnpaid).not.toHaveBeenCalled();
+    });
+
+    it("re-reads known provider orders, then releases through the reducer; a read failure postpones", async () => {
+      const { port, prisma, reducer, service } = harness();
+      prisma.orderPayment.findUnique.mockResolvedValue(payment());
+      port.getOrder.mockResolvedValueOnce({ id: "ORD1" }).mockRejectedValueOnce(new MercadoPagoOrdersError("down", { category: MERCADOPAGO_ERROR_CATEGORY.TRANSIENT }));
+      reducer.expireUnpaid.mockResolvedValue(true);
+      expect(await service.expireOrder("order-1")).toEqual({ outcome: "released" });
+      expect(reducer.expireUnpaid).toHaveBeenCalledWith("order-1");
+      reducer.expireUnpaid.mockClear();
+      expect(await service.expireOrder("order-1")).toEqual({ outcome: "postponed" });
+      expect(reducer.expireUnpaid).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("reconcileAttempt", () => {
+    it("reports settled or leased when nothing could be claimed, without touching the provider", async () => {
+      const { port, prisma, service } = harness();
+      prisma.$queryRaw.mockResolvedValue([]);
+      prisma.paymentAttempt.findUnique
+        .mockResolvedValueOnce({ status: PaymentAttemptStatus.REJECTED })
+        .mockResolvedValueOnce({ status: PaymentAttemptStatus.PROCESSING })
+        .mockResolvedValueOnce(null);
+      expect(await service.reconcileAttempt("a")).toEqual({ outcome: "settled" });
+      expect(await service.reconcileAttempt("a")).toMatchObject({ outcome: "leased" });
+      expect(await service.reconcileAttempt("a")).toEqual({ outcome: "settled" });
+      expect(port.getOrder).not.toHaveBeenCalled();
+      expect(port.createOrder).not.toHaveBeenCalled();
+    });
+
+    it("reconciles under the claim fence and returns the persisted next read; absence stays unresolved", async () => {
+      const { port, prisma, reducer, service } = harness();
+      const next = new Date("2026-10-21T12:02:00.000Z");
+      prisma.$queryRaw.mockResolvedValue([{ id: "a", providerOrderId: "ORD1", reconcileFence: 7 }]);
+      prisma.paymentAttempt.findUnique
+        .mockResolvedValueOnce({ payment: { reviewStartedAt: null }, status: PaymentAttemptStatus.PROCESSING, submittedAt: new Date("2026-10-21T11:59:00.000Z") })
+        .mockResolvedValueOnce({ nextReconcileAt: next, reconcileLeaseUntil: null, status: PaymentAttemptStatus.PROCESSING });
+      port.getOrder.mockResolvedValue({ id: "ORD1" });
+      reducer.applyObservation.mockResolvedValue({});
+      expect(await service.reconcileAttempt("a")).toEqual({ nextReconcileAt: next, outcome: "applied", reconcileLeaseUntil: null });
+      expect(reducer.applyObservation).toHaveBeenCalledWith("a", { id: "ORD1" }, 7);
+
+      prisma.$queryRaw.mockResolvedValue([{ id: "a", providerOrderId: null, reconcileFence: 8 }]);
+      prisma.paymentAttempt.findUnique
+        .mockResolvedValueOnce({ payment: { orderId: "o" }, submittedAt: new Date() })
+        .mockResolvedValueOnce({ payment: { reviewStartedAt: null }, status: PaymentAttemptStatus.UNKNOWN, submittedAt: new Date("2026-10-21T10:00:00.000Z") })
+        .mockResolvedValueOnce({ nextReconcileAt: next, status: PaymentAttemptStatus.UNKNOWN });
+      port.searchOrders.mockResolvedValue([]);
+      expect(await service.reconcileAttempt("a")).toMatchObject({ nextReconcileAt: next, outcome: "unresolved" });
+      expect(reducer.expireUnpaid).not.toHaveBeenCalled();
+      expect(port.createOrder).not.toHaveBeenCalled();
+    });
+
+    it.each([PaymentAttemptStatus.APPROVED, PaymentAttemptStatus.PARTIALLY_REFUNDED])("settles scheduled work on %s and preserves the daily financial cadence", async (status) => {
+      const { now, port, prisma, reducer, service } = harness();
+      prisma.$queryRaw.mockResolvedValue([{ id: "a", providerOrderId: "ORD1", reconcileFence: 7 }]);
+      prisma.paymentAttempt.findUnique.mockResolvedValue({ status });
+      port.getOrder.mockResolvedValue({ id: "ORD1" });
+      reducer.applyObservation.mockResolvedValue({});
+
+      expect(await service.reconcileAttempt("a")).toEqual({ outcome: "settled" });
+      expect(prisma.paymentAttempt.updateMany).toHaveBeenCalledWith({
+        data: { nextReconcileAt: new Date(now.getTime() + 24 * 60 * 60_000), reconcileLeaseUntil: null },
+        where: { id: "a", reconcileFence: 7 },
+      });
+    });
   });
 });
