@@ -1,5 +1,6 @@
 import type { failedOrder, processedAccreditedOrder } from "../../src/modules/payments/mercadopago/__fixtures__/orders.fixtures";
 import { toMercadoPagoOrder } from "../../src/modules/payments/mercadopago/mercadopago-orders.schemas";
+import { PaymentSchedulingAdmission } from "../../src/modules/payments/scheduling/payment-scheduling-admission";
 
 import { checkoutJson, checkoutQuoteBody, checkoutRequest } from "./checkout-http.helpers";
 import type { CheckoutQuoteResponse, ProductFixture, SessionFixture } from "./checkout-http.types";
@@ -17,6 +18,15 @@ export const TEST_CARD = {
 type FixtureOrder = typeof processedAccreditedOrder | typeof failedOrder;
 
 const providerOrderIds = new Map<string, string>();
+
+/** These suites run the dispatch path directly; worker timers and external scheduling are disabled. */
+export function directPaymentAdmissionForTests(): PaymentSchedulingAdmission {
+  return new PaymentSchedulingAdmission({
+    mode: "workers",
+    publisher: { publishInvocation: jest.fn() },
+    store: { createOrReadForAdmission: jest.fn(), discardUnboundAttempt: jest.fn(), lockPublished: jest.fn() },
+  });
+}
 
 /** Provider order for an internal order, derived from a sanitized fixture with unique provider identifiers. */
 export function providerOrder(fixture: FixtureOrder | Record<string, unknown> & { id: string }, orderId: string): ReturnType<typeof toMercadoPagoOrder> {

@@ -3,11 +3,10 @@ import { Logger } from "@nestjs/common";
 import { PaymentAttemptStatus } from "../../generated/prisma/enums";
 import {
   PAYMENT_EXPIRY_OVERDUE_MS,
-  PAYMENT_SUBMISSION_STALLED_MS,
   PAYMENT_SWEEP_QUARANTINE_WINDOW_MS,
   PaymentAttentionService,
 } from "./payment-attention.service";
-import { PAYMENT_THRESHOLDS } from "./payment-reconcile.cadence";
+import { PAYMENT_SUBMISSION_STALLED_MS, PAYMENT_THRESHOLDS } from "./payment-reconcile.cadence";
 
 const NOW = new Date("2026-01-01T12:00:00.000Z");
 const ago = (ms: number): Date => new Date(NOW.getTime() - ms);
@@ -99,8 +98,8 @@ describe("PaymentAttentionService", () => {
     const query = attemptFindMany.mock.calls.find(([args]) => args.where.status === PaymentAttemptStatus.SUBMITTING)?.[0];
     expect(query?.where.submittedAt?.lt).toEqual(ago(PAYMENT_SUBMISSION_STALLED_MS));
     expect(PAYMENT_SUBMISSION_STALLED_MS).toBe(60_000);
-    expect(reducer.markUnknown).toHaveBeenCalledWith("a1", { lastError: "submission_stalled" });
-    expect(reducer.markUnknown).toHaveBeenCalledWith("a2", { lastError: "submission_stalled" });
+    expect(reducer.markUnknown).toHaveBeenCalledWith("a1", { lastError: "submission_stalled", stalledSubmission: true });
+    expect(reducer.markUnknown).toHaveBeenCalledWith("a2", { lastError: "submission_stalled", stalledSubmission: true });
     expect(summary.stalledSubmissions).toBe(2);
   });
 

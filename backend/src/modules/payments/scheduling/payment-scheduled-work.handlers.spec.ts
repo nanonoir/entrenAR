@@ -48,13 +48,31 @@ describe("PaymentExpiryHandler", () => {
 describe("PaymentReconcileHandler", () => {
   const build = (result: unknown) => {
     const reconciliation = { reconcileAttempt: jest.fn().mockResolvedValue(result) };
-    return { handler: new PaymentReconcileHandler(reconciliation, { databaseNow: async () => NOW }), reconciliation };
+    const expiry = { flushForAttempt: jest.fn().mockResolvedValue(true), repairLeasedWake: jest.fn() };
+    return { expiry, handler: new PaymentReconcileHandler(reconciliation, { databaseNow: async () => NOW }, expiry), reconciliation };
   };
 
   it("completes when the attempt is settled", async () => {
     const settled = build({ outcome: "settled" });
     expect(await settled.handler.handle(claim("reconcile", "attempt-1"))).toEqual({ type: "done" });
     expect(settled.reconciliation.reconcileAttempt).toHaveBeenCalledWith("attempt-1");
+    expect(settled.expiry.flushForAttempt).toHaveBeenCalledWith("attempt-1");
+  });
+
+  it("keeps the predecessor delivery open until the expiry publication is confirmed", async () => {
+    const { expiry, handler } = build({ outcome: "settled" });
+    expiry.flushForAttempt.mockResolvedValueOnce(false);
+    const wake = claim("reconcile", "attempt-1");
+    expect(await handler.handle(wake)).toEqual({ type: "retry_delivery" });
+    expect(await handler.handle(wake)).toEqual({ type: "done" });
+  });
+
+  it("only repairs publication if the earlier handler still has the lease", async () => {
+    const { expiry, handler, reconciliation } = build({ outcome: "settled" });
+    const wake = claim("reconcile", "attempt-1");
+    await handler.repairLeased(wake);
+    expect(expiry.repairLeasedWake).toHaveBeenCalledWith(wake);
+    expect(reconciliation.reconcileAttempt).not.toHaveBeenCalled();
   });
 
   it.each([["applied", 30_000], ["not_due", 30_000], ["stale", 120_000], ["failed", 600_000], ["unresolved", 30_000]])(

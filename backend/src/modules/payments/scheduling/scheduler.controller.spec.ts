@@ -57,21 +57,21 @@ function build(options: { runtime?: Partial<SchedulerRuntime>; handlers?: Schedu
 
 describe("loadSchedulerRuntime", () => {
   it("is disabled by default and unless explicitly true", () => {
-    expect(loadSchedulerRuntime({})).toEqual({ cronSecret: null, paymentFallback: false, qstash: null, showcaseReset: false });
-    expect(loadSchedulerRuntime({ ...QSTASH_ENV, PAYMENT_SCHEDULER_ENABLED: "yes" })).toEqual({ cronSecret: null, paymentFallback: false, qstash: null, showcaseReset: false });
+    expect(loadSchedulerRuntime({})).toEqual({ cronSecret: null, paymentFallback: false, paymentsEnabled: false, qstash: null, showcaseReset: false });
+    expect(loadSchedulerRuntime({ ...QSTASH_ENV, PAYMENT_SCHEDULER_ENABLED: "yes" })).toEqual({ cronSecret: null, paymentFallback: false, paymentsEnabled: false, qstash: null, showcaseReset: false });
     expect(loadSchedulerRuntime({ ...QSTASH_ENV, SHOWCASE_RESET_CRON_ENABLED: "1" }).showcaseReset).toBe(false);
     expect(loadSchedulerRuntime({ ...QSTASH_ENV, PAYMENT_FALLBACK_CRON_ENABLED: "1" }).paymentFallback).toBe(false);
   });
 
   it("gates the payment fallback independently", () => {
     expect(loadSchedulerRuntime({ CRON_SECRET: SECRET, PAYMENT_FALLBACK_CRON_ENABLED: "true" }))
-      .toEqual({ cronSecret: SECRET, paymentFallback: true, qstash: null, showcaseReset: false });
+      .toEqual({ cronSecret: SECRET, paymentFallback: true, paymentsEnabled: false, qstash: null, showcaseReset: false });
     expect(loadSchedulerRuntime({ ...QSTASH_ENV }).paymentFallback).toBe(false);
   });
 
   it("gates the reset independently from the payment scheduler", () => {
     const resetOnly = loadSchedulerRuntime({ CRON_SECRET: SECRET, SHOWCASE_RESET_CRON_ENABLED: "true" });
-    expect(resetOnly).toEqual({ cronSecret: SECRET, paymentFallback: false, qstash: null, showcaseReset: true });
+    expect(resetOnly).toEqual({ cronSecret: SECRET, paymentFallback: false, paymentsEnabled: false, qstash: null, showcaseReset: true });
     expect(loadSchedulerRuntime({ SHOWCASE_RESET_CRON_ENABLED: "true" })).toMatchObject({ cronSecret: null, showcaseReset: true });
     expect(loadSchedulerRuntime({ ...QSTASH_ENV, SHOWCASE_RESET_CRON_ENABLED: "" }).showcaseReset).toBe(false);
   });

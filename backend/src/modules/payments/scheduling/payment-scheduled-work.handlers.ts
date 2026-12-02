@@ -1,5 +1,7 @@
 import type { PaymentReconciliationService } from "../payment-reconciliation.service";
 import type { PaymentsRepository } from "../payments.repository";
+import type { PaymentExpiryScheduling } from "./payment-expiry-scheduling";
+import type { ScheduledInvocationIdentity } from "./qstash.publisher";
 import type { ScheduledWorkClaim } from "./scheduled-work.repository";
 import type { ScheduledWorkHandler, ScheduledWorkOutcome } from "./scheduled-work.runner";
 
@@ -46,11 +48,20 @@ export class PaymentReconcileHandler implements ScheduledWorkHandler {
   constructor(
     private readonly reconciliation: Pick<PaymentReconciliationService, "reconcileAttempt">,
     private readonly clock: DatabaseClock,
+    private readonly expiry: Pick<PaymentExpiryScheduling, "flushForAttempt" | "repairLeasedWake">,
   ) {}
+
+  repairLeased(identity: ScheduledInvocationIdentity): Promise<void> {
+    return this.expiry.repairLeasedWake(identity);
+  }
 
   async handle(claim: ScheduledWorkClaim): Promise<ScheduledWorkOutcome> {
     const result = await this.reconciliation.reconcileAttempt(claim.subjectKey);
-    if (result.outcome === "settled") return { type: "done" };
+    if (result.outcome === "settled") {
+      return (await this.expiry.flushForAttempt(claim.subjectKey))
+        ? { type: "done" }
+        : { type: "retry_delivery" };
+    }
     if (result.outcome === "not_due") return { at: result.nextReconcileAt, reason: "not_due", type: "retry" };
 
     const now = (await this.clock.databaseNow()).getTime();

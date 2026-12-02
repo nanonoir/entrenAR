@@ -58,6 +58,36 @@ describe("ScheduledWorkRepository", () => {
     expect(sql.sql).toContain('"generation" + 1');
   });
 
+  it("only discards the exact unbound pending reconcile generation", async () => {
+    const { repository, sqlOf } = harness();
+    await repository.discardUnboundAttempt({ ...CLAIM, kind: "reconcile" });
+    expect(sqlOf().values).toEqual([CLAIM.id, CLAIM.generation]);
+    expect(sqlOf().sql).toContain("'RECONCILE'");
+    expect(sqlOf().sql).toContain("'PENDING'");
+    expect(sqlOf().sql).toContain('NOT EXISTS (SELECT 1 FROM "PaymentAttempt"');
+  });
+
+  it("does not offer unpublished reconcile work without a committed attempt for broker recovery", async () => {
+    const { repository, sqlOf } = harness();
+    await repository.unpublished(10);
+    expect(sqlOf().sql).toContain(`"kind" <> 'RECONCILE'`);
+    expect(sqlOf().sql).toContain('OR EXISTS (SELECT 1 FROM "PaymentAttempt"');
+  });
+
+  it("finds only the current unpaid order expiry through an exact predecessor wake", async () => {
+    const { queryRaw, repository, sqlOf } = harness([{ ...pending, publishedGeneration: 0 }]);
+    const reconcile = { id: "predecessor_123456", generation: 3, kind: "reconcile" as const };
+    await expect(repository.expiryToPublishByReconcileWake(reconcile)).resolves.toEqual(invocation);
+    expect(sqlOf().values).toEqual([reconcile.id, reconcile.generation]);
+    expect(sqlOf().sql).toContain('predecessor."subjectKey" = attempt."id"');
+    expect(sqlOf().sql).toContain('payment."retryUntil" IS NOT NULL');
+
+    queryRaw.mockResolvedValueOnce([{ ...pending, publishedGeneration: 1 }]).mockResolvedValueOnce([{ id: null }]).mockResolvedValueOnce([]);
+    await expect(repository.expiryToPublishByAttempt("attempt")).resolves.toBeNull();
+    await expect(repository.expiryToPublishByAttempt("attempt")).resolves.toBe("absent");
+    await expect(repository.expiryToPublishByAttempt("attempt")).resolves.toBeNull();
+  });
+
   it("claims only the exact generation and kind, skipping locked rows", async () => {
     const { repository, sqlOf } = harness([
       { attempts: 1, deadline: DEADLINE, generation: 3, id: CLAIM.id, kind: "EXPIRE", leaseFence: 7, subjectKey: "order-1" },
@@ -88,6 +118,7 @@ describe("ScheduledWorkRepository", () => {
 
   it.each([
     ["complete", (r: ScheduledWorkRepository) => r.complete(CLAIM)],
+    ["requeueDelivery", (r: ScheduledWorkRepository) => r.requeueDelivery(CLAIM)],
     ["fail", (r: ScheduledWorkRepository) => r.fail(CLAIM, "boom")],
     ["retry", (r: ScheduledWorkRepository) => r.retry(CLAIM, DEADLINE, "later")],
     ["extendLease", (r: ScheduledWorkRepository) => r.extendLease(CLAIM)],

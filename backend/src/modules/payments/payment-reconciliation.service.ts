@@ -10,12 +10,14 @@ import {
 } from "./mercadopago/mercadopago-orders.port";
 import {
   FINANCIAL_RECONCILE_INTERVAL_MS,
+  PAYMENT_SUBMISSION_STALLED_MS,
   RECONCILE_LEASE_SECONDS,
   mapWithLimit,
   pendingReconcileDelayMs,
 } from "./payment-reconcile.cadence";
 import { isUnsettledAttempt } from "./payment-reducer";
 import { PaymentReducerService } from "./payment-reducer.service";
+import { normalizeProviderStatus } from "./payment-status.normalizer";
 import { PaymentsRepository } from "./payments.repository";
 
 export const RECONCILE_HTTP_CONCURRENCY = 4;
@@ -36,7 +38,7 @@ export type AttemptReconcileResult =
   | { nextReconcileAt: Date; outcome: "not_due" }
   | { nextReconcileAt: Date | null; outcome: ReconcileOutcome | "leased"; reconcileLeaseUntil: Date | null };
 
-const scheduledAttemptState = { nextReconcileAt: true, reconcileLeaseUntil: true, status: true } as const;
+const scheduledAttemptState = { nextReconcileAt: true, reconcileLeaseUntil: true, status: true, submittedAt: true } as const;
 
 export type OrderExpiryResult =
   | { outcome: "released" | "skipped" | "postponed" | "blocked" }
@@ -122,8 +124,18 @@ export class PaymentReconciliationService {
   async reconcileAttempt(attemptId: string): Promise<AttemptReconcileResult> {
     const claim = await this.claimAttempt(attemptId);
     const outcome = claim ? await this.reconcileClaimed(claim) : "leased";
-    const row = await this.prisma.paymentAttempt.findUnique({ select: scheduledAttemptState, where: { id: attemptId } });
-    if (!row || !PENDING_RECONCILE_STATUSES.includes(row.status)) return { outcome: "settled" };
+    const readState = () => this.prisma.paymentAttempt.findUnique({ select: scheduledAttemptState, where: { id: attemptId } });
+    let row = await readState();
+    if (row?.status === PaymentAttemptStatus.SUBMITTING) {
+      const stalledAt = new Date(row.submittedAt.getTime() + PAYMENT_SUBMISSION_STALLED_MS);
+      if (stalledAt > await this.repository.databaseNow()) return { nextReconcileAt: stalledAt, outcome: "not_due" };
+      // No token is persisted. Transition under the reducer's locks; the next wake is an authoritative read only.
+      await this.reducer.markUnknown(attemptId, { lastError: "submission_stalled", stalledSubmission: true });
+      row = await readState();
+    }
+    if (!row || (row.status !== PaymentAttemptStatus.SUBMITTING && !PENDING_RECONCILE_STATUSES.includes(row.status))) {
+      return { outcome: "settled" };
+    }
 
     const { nextReconcileAt, reconcileLeaseUntil } = row;
     if (!claim && nextReconcileAt && nextReconcileAt > await this.repository.databaseNow()) {
@@ -258,17 +270,14 @@ export class PaymentReconciliationService {
       return { outcome: "skipped" };
     }
     if (payment.attempts.some((attempt) => UNSETTLED_FOR_EXPIRY.includes(attempt.status))) return { outcome: "blocked" };
+    if (payment.attempts.some((attempt) => !NONPAYABLE_ATTEMPT_STATUSES.includes(attempt.status))) return { outcome: "skipped" };
     // No window means a payment is still being worked on elsewhere; the retry window reschedules expiry.
     if (payment.retryUntil === null) return { outcome: "skipped" };
     if (payment.retryUntil.getTime() > now.getTime()) return { outcome: "not_due", retryUntil: payment.retryUntil };
 
     try {
-      for (const attempt of payment.attempts) {
-        if (!attempt.providerOrderId || !NONPAYABLE_ATTEMPT_STATUSES.includes(attempt.status)) continue;
-        const observation = await this.port.getOrder(attempt.providerOrderId);
-        await this.reducer.applyObservation(attempt.id, observation);
-      }
-      return { outcome: (await this.reducer.expireUnpaid(orderId)) ? "released" : "skipped" };
+      if (!await this.verifyNonpayableAttempts(payment.attempts)) return { outcome: "postponed" };
+      return { outcome: (await this.reducer.expireUnpaid(orderId, payment.retryUntil)) ? "released" : "skipped" };
     } catch (error) {
       this.logger.warn(JSON.stringify({ error: describe(error), event: "payment_expiry_postponed", orderId }));
       return { outcome: "postponed" };
@@ -283,7 +292,7 @@ export class PaymentReconciliationService {
     const now = await this.repository.databaseNow();
     const candidates = await this.prisma.orderPayment.findMany({
       orderBy: { retryUntil: "asc" },
-      select: { attempts: { select: { id: true, providerOrderId: true, status: true } }, orderId: true },
+      select: { attempts: { select: { id: true, providerOrderId: true, status: true } }, orderId: true, retryUntil: true },
       take: Math.min(Math.max(limit, 1), 20),
       where: {
         attempts: { none: { status: { in: [PaymentAttemptStatus.SUBMITTING, PaymentAttemptStatus.UNKNOWN, PaymentAttemptStatus.PROCESSING, PaymentAttemptStatus.ACTION_REQUIRED] } } },
@@ -296,17 +305,31 @@ export class PaymentReconciliationService {
 
     return mapWithLimit(candidates, RECONCILE_HTTP_CONCURRENCY, async (candidate): Promise<ExpiryOutcome> => {
       try {
-        for (const attempt of candidate.attempts) {
-          if (!attempt.providerOrderId || !NONPAYABLE_ATTEMPT_STATUSES.includes(attempt.status)) continue;
-          const observation = await this.port.getOrder(attempt.providerOrderId);
-          await this.reducer.applyObservation(attempt.id, observation);
-        }
-        return (await this.reducer.expireUnpaid(candidate.orderId)) ? "released" : "skipped";
+        if (!candidate.retryUntil) return "skipped";
+        if (!await this.verifyNonpayableAttempts(candidate.attempts)) return "postponed";
+        return (await this.reducer.expireUnpaid(candidate.orderId, candidate.retryUntil)) ? "released" : "skipped";
       } catch (error) {
         this.logger.warn(JSON.stringify({ error: describe(error), event: "payment_expiry_postponed", orderId: candidate.orderId }));
         return "postponed";
       }
     });
+  }
+
+  private async verifyNonpayableAttempts(
+    attempts: ReadonlyArray<{ id: string; providerOrderId: string | null; status: PaymentAttemptStatus }>,
+  ): Promise<boolean> {
+    for (const attempt of attempts) {
+      if (!NONPAYABLE_ATTEMPT_STATUSES.includes(attempt.status)) return false;
+      if (!attempt.providerOrderId) continue;
+      const order = await this.port.getOrder(attempt.providerOrderId);
+      const result = await this.reducer.applyObservation(attempt.id, order);
+      const normalized = normalizeProviderStatus({ order, paidAmount: order.totalAmount });
+      if (!NONPAYABLE_ATTEMPT_STATUSES.includes(normalized.attemptStatus)
+        || result.decision === "attention" || result.decision === "incident" || result.ignoredReason === "stale") {
+        return false;
+      }
+    }
+    return true;
   }
 }
 

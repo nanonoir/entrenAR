@@ -6,7 +6,10 @@ import {
   createCheckoutUnitHarness,
 } from "../../../test/support/checkout-unit-fixtures";
 import { expectCheckoutCode } from "../../../test/support/checkout-fixtures";
-import { checkoutCompleteRequestSchema, checkoutQuoteRequestSchema } from "./checkout.schemas";
+import { checkoutCompleteRequestSchema, checkoutQuoteRequestSchema, type CheckoutCardPaymentRequest } from "./checkout.schemas";
+import { CheckoutCompletionService } from "./checkout-completion.service";
+import type { CheckoutDiscountRules } from "./checkout-discount.rules";
+import type { CheckoutQuoteService } from "./checkout-quote.service";
 
 describe("CheckoutService", () => {
   it("revalidates and atomically coordinates stock, snapshots, payment, cleanup, and idempotency", async () => {
@@ -161,5 +164,45 @@ describe("CheckoutService", () => {
     await expectCheckoutCode(harness.service.complete(completeInput, harness.customerActor), ERROR_CODE.PRICE_CHANGED);
     expect(harness.checkoutRepository.deductStockForItems).not.toHaveBeenCalled();
     expect(harness.checkoutRepository.createPendingOrder).not.toHaveBeenCalled();
+  });
+});
+
+describe("card checkout preflight", () => {
+  it("validates without committing cart preparation, then rechecks binding inside placement", async () => {
+    const { checkoutRepository, customerActor } = createCheckoutUnitHarness();
+    const rolledBack = jest.fn();
+    checkoutRepository.transaction.mockImplementation(async (callback) => {
+      try {
+        return await callback({} as Parameters<typeof callback>[0]);
+      } catch (error) {
+        rolledBack();
+        throw error;
+      }
+    });
+    const quote = {
+      assertItemReferences: jest.fn(),
+      calculateQuote: jest.fn().mockResolvedValue({ selectedPayment: { method: { id: "mercado-pago" } } }),
+      resolveCart: checkoutRepository.resolveCart,
+    };
+    const service = new CheckoutCompletionService(checkoutRepository, quote as unknown as CheckoutQuoteService, {} as CheckoutDiscountRules);
+    const snapshot = { createOrderInput: jest.fn() };
+    const input = {
+      card: { token: "synthetic-token" },
+      idempotencyKey: "card-preflight-key",
+      items: [{ productId: "product-1", quantity: 1, variantId: "variant-1" }],
+    } as CheckoutCardPaymentRequest;
+
+    await expect(service.preflightCardOrder(input, customerActor, snapshot)).resolves.toBeNull();
+    expect(rolledBack).toHaveBeenCalledTimes(1);
+    expect(quote.calculateQuote).toHaveBeenCalledTimes(1);
+    expect(checkoutRepository.claimIdempotency).not.toHaveBeenCalled();
+    expect(checkoutRepository.createPendingOrder).not.toHaveBeenCalled();
+    expect(checkoutRepository.deductStockForItems).not.toHaveBeenCalled();
+
+    checkoutRepository.orderIdBySession.mockResolvedValue("placed-during-broker-call");
+    const assertCut = jest.fn();
+    await expectCheckoutCode(service.placeCardOrder(input, customerActor, snapshot, { assertCut, attemptId: "a" }), ERROR_CODE.CONFLICT);
+    expect(assertCut).toHaveBeenCalledTimes(1);
+    expect(checkoutRepository.createPaymentAttempt).not.toHaveBeenCalled();
   });
 });

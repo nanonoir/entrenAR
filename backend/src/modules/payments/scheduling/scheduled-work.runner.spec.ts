@@ -47,6 +47,7 @@ function harness(options: { claim?: ScheduledWorkClaim | null; state?: Scheduled
     inspect: jest.fn().mockResolvedValue(options.state ?? "stale"),
     markPublished: jest.fn().mockResolvedValue(true),
     recoveryBacklog: jest.fn().mockResolvedValue({ due: false, unpublished: false }),
+    requeueDelivery: jest.fn().mockResolvedValue(true),
     retry: jest.fn().mockResolvedValue(true),
     unpublished: jest.fn().mockResolvedValue([]),
   };
@@ -54,7 +55,8 @@ function harness(options: { claim?: ScheduledWorkClaim | null; state?: Scheduled
     if (options.outcome instanceof Error) throw options.outcome;
     return options.outcome ?? ({ type: "done" } as const);
   });
-  const handler: ScheduledWorkHandler = { handle };
+  const repairLeased = jest.fn();
+  const handler: ScheduledWorkHandler = { handle, repairLeased };
   const publish = jest.fn().mockResolvedValue({ ok: true, deduplicated: false, messageId: "m" });
   const runner = new ScheduledWorkRunner({
     config: options.config === undefined ? CONFIG : options.config,
@@ -63,7 +65,7 @@ function harness(options: { claim?: ScheduledWorkClaim | null; state?: Scheduled
     publish,
     repository: repository as unknown as ScheduledWorkRepository,
   });
-  return { handle, publish, repository, runner };
+  return { handle, publish, repairLeased, repository, runner };
 }
 
 describe("ScheduledWorkRunner.deliver", () => {
@@ -106,6 +108,25 @@ describe("ScheduledWorkRunner.deliver", () => {
     const { repository, runner } = harness();
     repository.claim.mockRejectedValue(new Error("down"));
     await expect(runner.deliver(signed())).resolves.toEqual({ ack: false, status: "retry", reason: "unavailable" });
+  });
+
+  it("requeues the same generation and NACKs while a dependent expiry is unpublished", async () => {
+    const { handle, repository, runner } = harness({ outcome: { type: "retry_delivery" } });
+    await expect(runner.deliver(signed())).resolves.toEqual({ ack: false, reason: "publish_failed", status: "retry" });
+    expect(repository.requeueDelivery).toHaveBeenCalledWith(CLAIM);
+    expect(repository.complete).not.toHaveBeenCalled();
+    expect(repository.retry).not.toHaveBeenCalled();
+
+    handle.mockResolvedValueOnce({ type: "done" });
+    await expect(runner.deliver(signed())).resolves.toEqual({ ack: true, status: "completed" });
+  });
+
+  it("can repair publication after a crash even if the lease is live, without ACKing or re-running the effect", async () => {
+    const { handle, repairLeased, repository, runner } = harness({ claim: null, state: "leased" });
+    await expect(runner.deliver(signed())).resolves.toEqual({ ack: false, reason: "leased", status: "retry" });
+    expect(repairLeased).toHaveBeenCalledWith(IDENTITY);
+    expect(handle).not.toHaveBeenCalled();
+    expect(repository.complete).not.toHaveBeenCalled();
   });
 
   it("does not acknowledge when the lease was lost before persisting the result", async () => {

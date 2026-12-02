@@ -4,6 +4,7 @@ const HOUR = 60 * MINUTE;
 
 export const RECONCILE_LEASE_SECONDS = 30;
 export const FINANCIAL_RECONCILE_INTERVAL_MS = 24 * HOUR;
+export const PAYMENT_SUBMISSION_STALLED_MS = MINUTE;
 
 /** Age thresholds (from the attempt submission, challenge creation, review start) used by cadence and attention. */
 export const PAYMENT_THRESHOLDS = {

@@ -213,6 +213,10 @@ export class ScheduledWorkRepository {
     return (await this.fenced(claim, Prisma.sql`"status" = 'COMPLETED'::"ScheduledWorkStatus", "leaseUntil" = NULL, "completedAt" = ${DB_NOW}`)) > 0;
   }
 
+  async requeueDelivery(claim: ScheduledWorkClaim): Promise<boolean> {
+    return (await this.fenced(claim, Prisma.sql`"status" = 'PENDING'::"ScheduledWorkStatus", "leaseUntil" = NULL`)) > 0;
+  }
+
   /** Terminal failure with a short machine code (never provider payloads). */
   async fail(claim: ScheduledWorkClaim, reason: string): Promise<boolean> {
     return (
@@ -247,6 +251,43 @@ export class ScheduledWorkRepository {
     return rows.map(toInvocation);
   }
 
+  /** Resolve the current expiry obligation of a settled attempt's order in a single snapshot. */
+  async expiryToPublishByAttempt(attemptId: string): Promise<ScheduledInvocation | "absent" | null> {
+    return this.expiryToPublish(Prisma.sql`attempt."id" = ${attemptId}`);
+  }
+
+  /** A crashed reconcile invocation may still have an unexpired lease: only repair publication, never re-run its effect. */
+  async expiryToPublishByReconcileWake(identity: ScheduledInvocationIdentity): Promise<ScheduledInvocation | "absent" | null> {
+    return this.expiryToPublish(Prisma.sql`
+      EXISTS (
+        SELECT 1 FROM "ScheduledWork" predecessor
+        WHERE predecessor."id" = ${identity.id} AND predecessor."generation" = ${identity.generation}
+          AND predecessor."kind" = 'RECONCILE'::"ScheduledWorkKind" AND predecessor."subjectKey" = attempt."id"
+      )
+    `);
+  }
+
+  private async expiryToPublish(matchAttempt: Prisma.Sql): Promise<ScheduledInvocation | "absent" | null> {
+    const [row] = await this.prisma.$queryRaw<Array<Omit<WorkRow, "id"> & { id: string | null; publishedGeneration: number }>>(Prisma.sql`
+      SELECT work."id", work."kind", work."generation", work."deadline", work."publishedGeneration"
+      FROM "PaymentAttempt" attempt
+      JOIN "OrderPayment" payment ON payment."id" = attempt."paymentId"
+      JOIN "Order" orders ON orders."id" = payment."orderId"
+      LEFT JOIN "ScheduledWork" work ON work."subjectKey" = orders."id"
+        AND work."kind" = 'EXPIRE'::"ScheduledWorkKind" AND work."status" IN ('PENDING', 'PROCESSING')
+      WHERE ${matchAttempt}
+        AND orders."status" = 'PENDING' AND payment."provider" = 'MERCADOPAGO'
+        AND payment."status" = 'PENDING' AND payment."retryUntil" IS NOT NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM "PaymentAttempt" other
+          WHERE other."paymentId" = payment."id" AND other."status" NOT IN ('REJECTED', 'CANCELLED', 'EXPIRED')
+        )
+    `);
+    if (!row) return null;
+    if (!row.id) return "absent";
+    return row.publishedGeneration < row.generation ? toInvocation({ ...row, id: row.id }) : null;
+  }
+
   /** Point-in-time continuation signal, including rows skipped because another worker held a lock. */
   async recoveryBacklog(): Promise<{ due: boolean; unpublished: boolean }> {
     const [row] = await this.prisma.$queryRaw<Array<{ due: boolean; unpublished: boolean }>>(Prisma.sql`
@@ -276,6 +317,17 @@ export class ScheduledWorkRepository {
       WHERE "deadline" > ${DB_NOW} + (${SCHEDULED_WORK_ADMISSION_MIN_LEAD_MS} * interval '1 millisecond')
     `);
     return rows.length > 0;
+  }
+
+  /** Remove a private, unused preadmission when its caller knows it never created the attempt. */
+  async discardUnboundAttempt(invocation: ScheduledInvocation): Promise<void> {
+    await this.prisma.$queryRaw(Prisma.sql`
+      DELETE FROM "ScheduledWork"
+      WHERE "id" = ${invocation.id} AND "generation" = ${invocation.generation}
+        AND "kind" = 'RECONCILE'::"ScheduledWorkKind" AND "status" = 'PENDING'::"ScheduledWorkStatus"
+        AND NOT EXISTS (SELECT 1 FROM "PaymentAttempt" WHERE "PaymentAttempt"."id" = "ScheduledWork"."subjectKey")
+      RETURNING "id"
+    `);
   }
 
   /** Records broker acceptance for exactly this generation; a newer generation stays unpublished. */
@@ -315,7 +367,10 @@ function boundBatch(limit: number, max: number): number {
 }
 
 function unpublishedCondition(): Prisma.Sql {
-  return Prisma.sql`"status" = 'PENDING'::"ScheduledWorkStatus" AND "publishedGeneration" < "generation"`;
+  // First reconcile admissions publish directly. Recovery must not spend quota retrying unbound reservations.
+  return Prisma.sql`"status" = 'PENDING'::"ScheduledWorkStatus" AND "publishedGeneration" < "generation"
+    AND ("kind" <> 'RECONCILE'::"ScheduledWorkKind"
+      OR EXISTS (SELECT 1 FROM "PaymentAttempt" WHERE "PaymentAttempt"."id" = "ScheduledWork"."subjectKey"))`;
 }
 
 function dueCondition(): Prisma.Sql {

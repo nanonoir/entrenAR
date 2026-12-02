@@ -19,11 +19,14 @@ export const SCHEDULED_WORK_RECOVERY_BUDGET_MS = 20_000;
  */
 export type ScheduledWorkOutcome =
   | { type: "done" }
+  | { type: "retry_delivery" }
   | { type: "retry"; at: Date; reason?: string }
   | { type: "fail"; reason: string };
 
 export interface ScheduledWorkHandler {
   handle(claim: ScheduledWorkClaim): Promise<ScheduledWorkOutcome>;
+  /** Optional publication-only repair while an earlier delivery still owns the effect lease. */
+  repairLeased?(identity: ScheduledInvocationIdentity): Promise<void>;
 }
 
 export type RetryReason = "early" | "leased" | "lease_lost" | "handler_error" | "no_handler" | "publish_failed" | "unavailable";
@@ -144,7 +147,10 @@ export class ScheduledWorkRunner {
         if (typeof state === "object") return await this.repairPublication(identity, state.unpublished, "stale");
         if (state === "stale") return { ack: true, status: "stale" };
         if (state === "early") return { ack: false, status: "retry", reason: "early" };
-        if (state === "leased") return { ack: false, status: "retry", reason: "leased" };
+        if (state === "leased") {
+          await this.deps.handlers[identity.kind]?.repairLeased?.(identity);
+          return { ack: false, status: "retry", reason: "leased" };
+        }
         // Became due between the two reads: let the broker retry rather than guess.
         return { ack: false, status: "retry", reason: "unavailable" };
       }
@@ -179,6 +185,13 @@ export class ScheduledWorkRunner {
       if (outcome.type === "fail") {
         return (await repository.fail(claim, outcome.reason))
           ? { ack: true, status: "failed" }
+          : { ack: false, status: "retry", reason: "lease_lost" };
+      }
+      if (outcome.type === "retry_delivery") {
+        // The predecessor must stay live until its dependent publication is confirmed. Requeue this same
+        // generation so a broker retry can reclaim immediately instead of spending retries on our own lease.
+        return (await repository.requeueDelivery(claim))
+          ? { ack: false, status: "retry", reason: "publish_failed" }
           : { ack: false, status: "retry", reason: "lease_lost" };
       }
       if (!(await repository.retry(claim, outcome.at, outcome.reason))) {

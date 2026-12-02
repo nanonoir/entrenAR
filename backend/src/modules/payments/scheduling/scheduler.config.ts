@@ -12,6 +12,8 @@ export const SCHEDULER_CRON_SECRET_MIN_LENGTH = 32;
 export interface SchedulerRuntime {
   /** Null while disabled or when any broker setting is missing/invalid: the consumer rejects everything. */
   qstash: QStashConfig | null;
+  /** True only when the durable payment scheduler was explicitly requested, even if misconfigured. */
+  paymentsEnabled: boolean;
   /** Null unless a sufficiently long secret is set and a cron capability is enabled: the cron route rejects everything. */
   cronSecret: string | null;
   /** True only with an explicit SHOWCASE_RESET_CRON_ENABLED=true. Independent from the payment scheduler gate. */
@@ -31,7 +33,7 @@ export function loadSchedulerRuntime(env: Readonly<Record<string, string | undef
   const paymentFallback = env[SCHEDULER_ENV.FALLBACK_ENABLED]?.trim() === "true";
   const secret = env[SCHEDULER_ENV.CRON_SECRET]?.trim();
   const cronSecret = (paymentsEnabled || showcaseReset || paymentFallback) && secret && secret.length >= SCHEDULER_CRON_SECRET_MIN_LENGTH ? secret : null;
-  if (!paymentsEnabled) return { cronSecret, paymentFallback, qstash: null, showcaseReset };
+  if (!paymentsEnabled) return { cronSecret, paymentFallback, paymentsEnabled, qstash: null, showcaseReset };
   const parsed = parseQStashConfig(env);
-  return { cronSecret, paymentFallback, qstash: parsed.ok ? parsed.config : null, showcaseReset };
+  return { cronSecret, paymentFallback, paymentsEnabled, qstash: parsed.ok ? parsed.config : null, showcaseReset };
 }

@@ -9,12 +9,11 @@ import {
   PaymentProvider,
   PaymentStatus,
 } from "../../generated/prisma/enums";
-import { PAYMENT_THRESHOLDS } from "./payment-reconcile.cadence";
+import { PAYMENT_SUBMISSION_STALLED_MS, PAYMENT_THRESHOLDS } from "./payment-reconcile.cadence";
 import { PaymentReducerService } from "./payment-reducer.service";
 import { PaymentsRepository } from "./payments.repository";
 
 export const PAYMENT_EXPIRY_OVERDUE_MS = 30_000;
-export const PAYMENT_SUBMISSION_STALLED_MS = 60_000;
 const SWEEP_BATCH = 50;
 const SAMPLE_IDS = 10;
 
@@ -78,7 +77,7 @@ export class PaymentAttentionService {
       where: { status: PaymentAttemptStatus.SUBMITTING, submittedAt: { lt: before(PAYMENT_SUBMISSION_STALLED_MS) } },
     });
     for (const attempt of stalled) {
-      await this.reducer.markUnknown(attempt.id, { lastError: "submission_stalled" });
+      await this.reducer.markUnknown(attempt.id, { lastError: "submission_stalled", stalledSubmission: true });
       summary.stalledSubmissions += 1;
     }
 

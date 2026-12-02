@@ -16,6 +16,7 @@ import {
   type MercadoPagoOrdersPort,
 } from "../src/modules/payments/mercadopago/mercadopago-orders.port";
 import { PaymentReducerService } from "../src/modules/payments/payment-reducer.service";
+import { PaymentSchedulingAdmission } from "../src/modules/payments/scheduling/payment-scheduling-admission";
 import {
   configureCheckoutCommerce,
   createCheckoutFixtures,
@@ -33,7 +34,7 @@ import {
   testCheckoutConfig,
 } from "./support/checkout-http.helpers";
 import type { CheckoutFixtures, SessionFixture } from "./support/checkout-http.types";
-import { buildCardBody, orderIdOf, providerOrder } from "./support/payments-card.helpers";
+import { buildCardBody, directPaymentAdmissionForTests, orderIdOf, providerOrder } from "./support/payments-card.helpers";
 import { settleCheckoutPaymentFixtures } from "./support/payments-settle.helpers";
 
 process.env["MERCADOPAGO_ACCESS_TOKEN"] = "TEST-integration-access-token";
@@ -61,6 +62,8 @@ describe("Mercado Pago card payments (PostgreSQL integration, mocked provider po
     if (!databaseUrl) throw new Error("DATABASE_URL is required for payment integration tests.");
 
     const moduleFixture: TestingModule = await Test.createTestingModule({ imports: [AppModule] })
+      .overrideProvider(PaymentSchedulingAdmission)
+      .useValue(directPaymentAdmissionForTests())
       .overrideProvider(MERCADOPAGO_ORDERS_PORT)
       .useValue(port as unknown as MercadoPagoOrdersPort)
       .compile();
