@@ -103,7 +103,7 @@ describe("release target guard", () => {
 
   describe("runGuardedRelease", () => {
     async function target(): Promise<AuthorizedReleaseTarget> { return authorizeReleaseTarget(await setup()); }
-    const session = { database: "showcase", role: "owner_role", schema: "public", ssl: true };
+    const session = { database: "showcase", role: "owner_role", schema: "public" };
     const fakePrisma = (liveSession: object, counts = { products: 2, variants: 3 }) => {
       const calls: string[] = [];
       const tx = {
@@ -134,10 +134,9 @@ describe("release target guard", () => {
     });
 
     it.each([
-      [{ database: "other", role: "owner_role", schema: "public", ssl: true }],
-      [{ database: "showcase", role: "other", schema: "public", ssl: true }],
-      [{ database: "showcase", role: "owner_role", schema: "other", ssl: true }],
-      [{ database: "showcase", role: "owner_role", schema: "public", ssl: false }],
+      [{ database: "other", role: "owner_role", schema: "public" }],
+      [{ database: "showcase", role: "other", schema: "public" }],
+      [{ database: "showcase", role: "owner_role", schema: "other" }],
     ])("rejects a mismatched session before the callback", async (session) => {
       const { calls, client } = fakePrisma(session);
       await expect(runGuardedRelease(await target(), async () => { calls.push("callback"); }, { createClient: () => client })).rejects.toThrow(/Release target rejected/);

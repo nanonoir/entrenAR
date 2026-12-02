@@ -84,7 +84,12 @@ export interface ReleaseTargetReport {
   schema: string;
 }
 
-export interface ReleaseSession { database: string; role: string; schema: string; ssl: boolean }
+/**
+ * TLS is enforced client-side: the verified client always connects with `rejectUnauthorized` and the approved
+ * servername, so a connection without a valid certificate chain and hostname never opens. `pg_stat_ssl` cannot attest
+ * it on Neon, whose proxy terminates TLS and reaches the compute unencrypted inside its network.
+ */
+export interface ReleaseSession { database: string; role: string; schema: string }
 
 export function reportReleaseTarget(target: AuthorizedReleaseTarget): ReleaseTargetReport {
   return { purpose: target.purpose, fingerprint: target.fingerprint, inventoryId: target.inventory.id, database: target.inventory.database, schema: "public" };
@@ -214,8 +219,8 @@ function createVerifiedClient(target: AuthorizedReleaseTarget): PrismaClient {
 
 /** Compares the live session with the authorized target. Throws without echoing values. */
 export function assertReleaseSession(session: ReleaseSession | undefined, target: AuthorizedReleaseTarget): void {
-  if (!session || session.database !== target.inventory.database || session.role !== target.inventory.role || session.schema !== "public" || session.ssl !== true) {
-    reject("connected database, role, schema or TLS does not match the authorization");
+  if (!session || session.database !== target.inventory.database || session.role !== target.inventory.role || session.schema !== "public") {
+    reject("connected database, role or schema does not match the authorization");
   }
 }
 
@@ -231,9 +236,8 @@ export async function runGuardedRelease<T>(
   const prisma = (deps.createClient ?? createVerifiedClient)(target);
   try {
     return await (deps.gate ?? new MutationGate()).runExclusive(prisma, async (transaction) => {
-      const rows = await transaction.$queryRaw<Array<{ database: string; role: string; schema: string; ssl: boolean }>>`
-        SELECT current_database() AS database, current_user AS role, current_schema() AS schema,
-               COALESCE((SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()), false) AS ssl`;
+      const rows = await transaction.$queryRaw<Array<ReleaseSession>>`
+        SELECT current_database() AS database, current_user AS role, current_schema() AS schema`;
       assertReleaseSession(rows[0], target);
       const counts = target.importEvidence.counts;
       if (await transaction.product.count() !== counts.products) return reject("product count does not match the import receipt");
