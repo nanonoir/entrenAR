@@ -1,0 +1,6 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "nestjs",
+  "installCommand": "npm ci",
+  "buildCommand": "node scripts/mark-vercel-build.cjs && DATABASE_URL=postgresql://build:build@localhost:5432/build npm run db:generate && npm run build"
+}

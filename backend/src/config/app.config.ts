@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import { VERCEL_STAGING_BUILD } from "./vercel-build-profile";
+
 export const NODE_ENV = {
   DEVELOPMENT: "development",
   PRODUCTION: "production",
@@ -156,7 +158,21 @@ const appConfigSchema = z.object({
 type EnvironmentVariables = Readonly<Record<string, string | undefined>>;
 
 export function loadAppConfig(environment: EnvironmentVariables = process.env): AppConfig {
-  const result = appConfigSchema.safeParse(environment);
+  const input = isVercelRuntime(environment)
+    ? {
+        ...environment,
+        MERCADOPAGO_ACCESS_TOKEN: undefined,
+        MERCADOPAGO_ENVIRONMENT: undefined,
+        MERCADOPAGO_WEBHOOK_SECRET: undefined,
+        MERCADOPAGO_SHOWCASE_ACCESS_TOKEN_SHA256: undefined,
+        MERCADOPAGO_SHOWCASE_PUBLIC_KEY: undefined,
+        MERCADOPAGO_SHOWCASE_PUBLIC_KEY_SHA256: undefined,
+        NODE_ENV: NODE_ENV.PRODUCTION,
+        PAYMENT_WORKERS_ENABLED: "false",
+        SHOWCASE_MODE: "true",
+      }
+    : environment;
+  const result = appConfigSchema.safeParse(input);
 
   if (!result.success) {
     const details = result.error.issues
@@ -209,6 +225,11 @@ export function loadAppConfig(environment: EnvironmentVariables = process.env): 
     throttleLimit: parsed.THROTTLE_LIMIT,
     throttleTtlSeconds: parsed.THROTTLE_TTL_SECONDS,
   };
+}
+
+/** The build marker does not depend on Vercel exposing system environment variables. */
+export function isVercelRuntime(environment: EnvironmentVariables = process.env): boolean {
+  return VERCEL_STAGING_BUILD || environment["VERCEL"] === "1";
 }
 
 /** Typed readiness accessor: the Mercado Pago settings when fully configured, otherwise undefined (integration unavailable). */
