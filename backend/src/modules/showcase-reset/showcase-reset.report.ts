@@ -2,6 +2,8 @@ import type { ShowcaseFixtureFamilyName } from "./fixtures/showcase-fixture-mani
 
 const SHOWCASE_RESET_FAILURE_CATEGORY = {
   ALREADY_COMPLETED: "already_completed",
+  BASELINE_MISMATCH: "baseline_mismatch",
+  BASELINE_UNAVAILABLE: "baseline_unavailable",
   LOCK_TIMEOUT: "lock_timeout",
   MUTEX_HELD: "mutex_held",
   RESTORATION_FAILED: "restoration_failed",
@@ -43,14 +45,28 @@ interface ShowcaseResetReportOutput {
   lockState: ShowcaseResetLockState;
   operationalDate?: string;
   outcome: ShowcaseResetOutcome;
+  /** Selected reset profile (`hosted-baseline` or `legacy-fixtures`), when known. */
+  profile?: string;
   runId: string;
+  /** Sealed baseline identity, present once a hosted seal has been validated. Digest and version only. */
+  seal?: { digest: string; version: number };
 }
 
 class ShowcaseResetReport {
   private readonly families = new Map<ShowcaseFixtureFamilyName, ShowcaseResetFamilyCounts>();
+  private profile?: string;
+  private seal?: { digest: string; version: number };
   private readonly startedAt = Date.now();
 
   constructor(private readonly runId: string, private readonly operationalDate?: string) {}
+
+  recordProfile(profile: string): void {
+    this.profile = profile;
+  }
+
+  recordSeal(seal: { digest: string; version: number }): void {
+    this.seal = { digest: seal.digest, version: seal.version };
+  }
 
   recordFailure(_error: unknown): void {
     // Deliberately discard raw error details: they may contain PII or credentials.
@@ -73,7 +89,9 @@ class ShowcaseResetReport {
       lockState: this.lockStateFor(outcome, failureCategory),
       ...(this.operationalDate === undefined ? {} : { operationalDate: this.operationalDate }),
       outcome,
+      ...(this.profile === undefined ? {} : { profile: this.profile }),
       runId: this.runId,
+      ...(this.seal === undefined ? {} : { seal: this.seal }),
     };
   }
 

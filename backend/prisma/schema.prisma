@@ -1028,6 +1028,33 @@ model ShowcaseResetDay {
   operationalDate DateTime @id @db.Date
 }
 
+/// Sealed singleton stock baseline for the hosted showcase reset. Insert-only (database triggers).
+/// Holds references and a digest only: no accounts, orders, payments, sessions, media or ledger data.
+model ShowcaseStockBaseline {
+  id                String                      @id @default("singleton")
+  version           Int
+  digest            String
+  targetFingerprint String
+  releaseRef        String
+  importEvidenceRef String
+  crmEvidenceRef    String
+  capturedAt        DateTime
+  rows              ShowcaseStockBaselineRow[]
+}
+
+/// Tracked imported variant quantity captured by the seal. Intentionally no FK to catalog rows:
+/// a deleted or reparented target must be detected and rejected by the reset, not cascaded.
+model ShowcaseStockBaselineRow {
+  baselineId String
+  productId  String
+  variantId  String
+  stockMode  StockMode
+  quantity   Int
+  baseline   ShowcaseStockBaseline @relation(fields: [baselineId], references: [id], onDelete: Restrict)
+
+  @@id([baselineId, variantId])
+}
+
 model OrderHistory {
   id          String                 @id @default(cuid())
   orderId     String

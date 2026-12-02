@@ -1,7 +1,8 @@
 import { PrismaPg } from "@prisma/adapter-pg";
 import { randomUUID } from "node:crypto";
 
-import { PrismaClient } from "../src/generated/prisma/client";
+import { Prisma, PrismaClient } from "../src/generated/prisma/client";
+import { ShowcaseBaselineCaptureService } from "../src/modules/showcase-reset/showcase-baseline-capture.service";
 import { MutationGate } from "../src/common/prisma/mutation-gate";
 import { CartStatus, CouponCustomerLimitType, CouponDateLimitType, CouponDiscountType, CouponMaxDiscountType, CouponStatus, CouponTargetType, CouponUsageLimitType, RefreshSessionType, Role } from "../src/generated/prisma/enums";
 import {
@@ -18,7 +19,7 @@ import { CommerceFixtureRestorer } from "../src/modules/showcase-reset/restorers
 import { CheckoutPrerequisitesFixtureRestorer } from "../src/modules/showcase-reset/restorers/checkout-prerequisites-fixture-restorer";
 import { OrderDependentCrmFixtureRestorer } from "../src/modules/showcase-reset/restorers/order-dependent-crm-fixture-restorer";
 import { InventoryRepository } from "../src/modules/inventory/inventory.repository";
-import { InventoryOperation, InventoryReferenceType, StockMode } from "../src/generated/prisma/enums";
+import { InventoryMovementKind, InventoryOperation, InventoryReferenceType, OrderInventoryPolicy, StockMode } from "../src/generated/prisma/enums";
 import type { FixtureRestorer } from "../src/modules/showcase-reset/fixtures/fixture-restorer";
 import { ShowcaseResetRunMutex } from "../src/modules/showcase-reset/showcase-reset.run-mutex";
 import { SHOWCASE_RESET_EXIT_CODE, ShowcaseResetService } from "../src/modules/showcase-reset/showcase-reset.service";
@@ -544,7 +545,8 @@ describe("showcase reset atomic inventory command", () => {
     restorers: readonly FixtureRestorer[] = [catalog, commerce, checkout, orderDependent],
     client = prisma,
   ): ShowcaseResetService {
-    return new ShowcaseResetService(client, new MutationGate(), mutex, new InventoryRepository(client), restorers);
+    // Legacy profile is explicit: these tests exercise the development/test fixture path only.
+    return new ShowcaseResetService(client, new MutationGate(), mutex, new InventoryRepository(client), restorers, { NODE_ENV: "test" });
   }
 
   async function restoreBaseline(): Promise<void> {
@@ -554,6 +556,190 @@ describe("showcase reset atomic inventory command", () => {
       await commerce.restore(transaction, report);
       await checkout.restore(transaction, report);
       await orderDependent.restore(transaction, report);
+    });
+  }
+});
+
+describe("showcase hosted sealed-baseline reset", () => {
+  const databaseUrl = process.env["DATABASE_URL"];
+  const prisma = new PrismaService();
+  const suffix = randomUUID().replaceAll("-", "").slice(0, 12);
+  const ids = {
+    cart: `hosted-cart-${suffix}`, effect: `hosted-effect-${suffix}`, order: `hosted-order-${suffix}`, user: `hosted-user-${suffix}`,
+    productA: `hosted-pa-${suffix}`, productB: `hosted-pb-${suffix}`,
+    v1: `hosted-v1-${suffix}`, v2: `hosted-v2-${suffix}`, v3: `hosted-v3-${suffix}`, infinite: `hosted-vi-${suffix}`,
+  };
+  const identity = { crmEvidenceRef: "crm-evidence", importEvidenceRef: "import-evidence", releaseRef: "release-ref", targetFingerprint: "c".repeat(64) };
+  const imported = [
+    { productPublicSlug: `slug-a-${suffix}`, sku: `sku-1-${suffix}` },
+    { productPublicSlug: `slug-a-${suffix}`, sku: `sku-2-${suffix}` },
+    { productPublicSlug: `slug-b-${suffix}`, sku: `sku-3-${suffix}` },
+  ];
+  const cronDate = new Date("2043-03-01T00:00:00.000Z");
+  const throwingRestorer = (name: string): FixtureRestorer => ({
+    family: "catalog",
+    async restore(): Promise<void> {
+      throw new Error(`legacy restorer ${name} must not run in hosted mode`);
+    },
+  });
+  const legacyRestorers = ["catalog", "commerce", "checkout", "orderDependent"].map(throwingRestorer);
+  let digest = "";
+
+  beforeAll(async () => {
+    if (!databaseUrl) throw new Error("DATABASE_URL is required for showcase reset integration tests.");
+    await withSealTriggersDisabled(async (transaction) => { await transaction.showcaseStockBaselineRow.deleteMany(); await transaction.showcaseStockBaseline.deleteMany(); });
+    await prisma.product.create({ data: { id: ids.productA, name: "Hosted A", publicSlug: `slug-a-${suffix}`, price: "10.00", slug: `slug-a-${suffix}`, variants: { create: [
+      { id: ids.v1, name: "v1", quantity: 10, sku: `sku-1-${suffix}`, stockMode: StockMode.TRACKED },
+      { id: ids.v2, name: "v2", quantity: 0, sku: `sku-2-${suffix}`, stockMode: StockMode.TRACKED },
+      { id: ids.infinite, name: "inf", sku: `sku-inf-${suffix}`, stockMode: StockMode.INFINITE },
+    ] } } });
+    await prisma.product.create({ data: { id: ids.productB, name: "Hosted B", publicSlug: `slug-b-${suffix}`, price: "10.00", slug: `slug-b-${suffix}`, variants: { create: { id: ids.v3, name: "v3", quantity: 7, sku: `sku-3-${suffix}`, stockMode: StockMode.TRACKED } } } });
+  });
+
+  afterAll(async () => {
+    try {
+      if (databaseUrl) {
+        await withSealTriggersDisabled(async (transaction) => { await transaction.showcaseStockBaselineRow.deleteMany(); await transaction.showcaseStockBaseline.deleteMany(); });
+        await prisma.showcaseResetDay.deleteMany({ where: { operationalDate: cronDate } });
+      }
+    } finally {
+      await prisma.$disconnect();
+    }
+  });
+
+  it("fails closed without a seal or binding, never consuming the claim or running legacy restorers", async () => {
+    const invokedAt = new Date("2043-03-01T10:00:00Z");
+    const noBinding = await service({ NODE_ENV: "production" }).runForCron(invokedAt);
+    expect(noBinding).toMatchObject({ exitCode: SHOWCASE_RESET_EXIT_CODE.FAILURE, report: { failureCategory: "baseline_unavailable", outcome: "failed", profile: "hosted-baseline" } });
+    const noSeal = await service(binding("d".repeat(64))).runForCron(invokedAt);
+    expect(noSeal).toMatchObject({ exitCode: SHOWCASE_RESET_EXIT_CODE.FAILURE, report: { failureCategory: "baseline_unavailable" } });
+    await expect(prisma.showcaseResetDay.findUnique({ where: { operationalDate: cronDate } })).resolves.toBeNull();
+    // A malformed SHOWCASE_MODE must still select the hosted profile rather than the legacy fixtures.
+    await expect(service({ NODE_ENV: "test", SHOWCASE_MODE: "maybe" }).run()).resolves.toMatchObject({ report: { failureCategory: "baseline_unavailable", profile: "hosted-baseline" } });
+  });
+
+  it("captures an insert-only seal, returns it on exact rerun and rejects mutation", async () => {
+    const capture = new ShowcaseBaselineCaptureService();
+    const created = await capture.capture(prisma, { ...identity, importedVariants: imported });
+    expect(created).toMatchObject({ rowCount: 3, status: "created", version: 1 });
+    digest = created.digest;
+    await expect(capture.capture(prisma, { ...identity, importedVariants: imported })).resolves.toEqual({ ...created, status: "existing" });
+    await expect(capture.capture(prisma, { ...identity, importedVariants: imported, releaseRef: "other" })).rejects.toMatchObject({ category: "baseline_mismatch" });
+
+    await expect(prisma.showcaseStockBaselineRow.findMany({ orderBy: { variantId: "asc" } })).resolves.toEqual(expect.arrayContaining([
+      expect.objectContaining({ quantity: 0, stockMode: "TRACKED", variantId: ids.v2 }),
+    ]));
+    expect(await prisma.showcaseStockBaselineRow.count()).toBe(3);
+    await expect(prisma.showcaseStockBaseline.update({ data: { version: 9 }, where: { id: "singleton" } })).rejects.toThrow();
+    await expect(prisma.showcaseStockBaselineRow.deleteMany()).rejects.toThrow();
+    await expect(prisma.$executeRawUnsafe('TRUNCATE TABLE "ShowcaseStockBaselineRow", "ShowcaseStockBaseline"')).rejects.toThrow();
+    await expect(prisma.$executeRawUnsafe(`INSERT INTO "ShowcaseStockBaseline" ("id","version","digest","targetFingerprint","releaseRef","importEvidenceRef","crmEvidenceRef","capturedAt") VALUES ('second',1,'${digest}','x','x','x','x',now())`)).rejects.toThrow();
+  });
+
+  it("rejects seal/binding mismatches with rollback and no claim", async () => {
+    const invokedAt = new Date("2043-03-01T10:00:00Z");
+    await prisma.productVariant.update({ data: { quantity: 1 }, where: { id: ids.v1 } });
+    const history = await prisma.inventoryHistory.count({ where: { origin: "showcase-reset", variantId: ids.v1 } });
+    for (const wrong of [{ ...binding(digest), SHOWCASE_BASELINE_DB_FINGERPRINT: "e".repeat(64) }, binding("f".repeat(64))]) {
+      await expect(service(wrong).runForCron(invokedAt)).resolves.toMatchObject({ exitCode: SHOWCASE_RESET_EXIT_CODE.FAILURE, report: { failureCategory: "baseline_mismatch" } });
+    }
+    await expect(prisma.showcaseResetDay.findUnique({ where: { operationalDate: cronDate } })).resolves.toBeNull();
+    await expect(prisma.productVariant.findUnique({ where: { id: ids.v1 } })).resolves.toMatchObject({ quantity: 1 });
+    expect(await prisma.inventoryHistory.count({ where: { origin: "showcase-reset", variantId: ids.v1 } })).toBe(history);
+  });
+
+  it("reconciles safe divergence once, preserves unrelated data, defers owned deductions and reports counts", async () => {
+    await prisma.product.update({ data: { name: "Edited by owner" }, where: { id: ids.productA } });
+    await seedOwnedDeduction(ids.v3, 7, 4);
+    await prisma.productVariant.update({ data: { quantity: 1 }, where: { id: ids.v1 } });
+    const invokedAt = new Date("2043-03-01T10:00:00Z");
+
+    const first = await service(binding(digest)).runForCron(invokedAt);
+    expect(first).toMatchObject({ exitCode: SHOWCASE_RESET_EXIT_CODE.SUCCESS, report: {
+      operationalDate: "2043-03-01", outcome: "succeeded", profile: "hosted-baseline", seal: { digest, version: 1 },
+    } });
+    expect(first.report).not.toHaveProperty("failureCategory");
+    expect(first.report.families).toEqual([{ created: 0, deferred: 1, name: "inventory", preserved: 1, updated: 1 }]);
+    await expect(prisma.productVariant.findUnique({ where: { id: ids.v1 } })).resolves.toMatchObject({ quantity: 10, stockMode: StockMode.TRACKED });
+    await expect(prisma.productVariant.findUnique({ where: { id: ids.v3 } })).resolves.toMatchObject({ quantity: 3 });
+    await expect(prisma.product.findUnique({ where: { id: ids.productA } })).resolves.toMatchObject({ name: "Edited by owner" });
+    await expect(prisma.inventoryHistory.findMany({ where: { origin: "showcase-reset", variantId: ids.v1 } })).resolves.toEqual([
+      expect.objectContaining({ delta: 9, operation: InventoryOperation.REPLACE, referenceType: InventoryReferenceType.RECONCILIATION, resultingQuantity: 10 }),
+    ]);
+    await expect(prisma.inventoryHistory.count({ where: { origin: "showcase-reset", variantId: ids.v3 } })).resolves.toBe(0);
+
+    // Duplicate cron day: skipped, nothing mutated. Manual rerun is a history-free no-op for the converged target.
+    await expect(service(binding(digest)).runForCron(invokedAt)).resolves.toMatchObject({ report: { failureCategory: "already_completed", outcome: "skipped", profile: "hosted-baseline" } });
+    const manual = await service(binding(digest)).run();
+    expect(manual.report.families).toEqual([{ created: 0, deferred: 1, name: "inventory", preserved: 2, updated: 0 }]);
+    await expect(prisma.inventoryHistory.count({ where: { origin: "showcase-reset", variantId: ids.v1 } })).resolves.toBe(1);
+
+    // A compensated deduction no longer blocks reconciliation: the admin restoration plus the next run converge on the seal.
+    const deduction = await prisma.inventoryHistory.findFirstOrThrow({ where: { inventoryEffectId: ids.effect, operation: InventoryOperation.SUBTRACT } });
+    await prisma.$transaction(async (transaction) => {
+      await new InventoryRepository(prisma).restoreUncompensatedDeductions(transaction, {
+        inventoryEffectId: ids.effect, movementKind: InventoryMovementKind.SALE_CANCELLATION_RESTORATION, operationId: `cancel-${suffix}`,
+        origin: "admin-sales-cancellation", referenceId: ids.order, referenceType: InventoryReferenceType.ORDER,
+      });
+    });
+    await expect(prisma.productVariant.findUnique({ where: { id: ids.v3 } })).resolves.toMatchObject({ quantity: 7 });
+    expect(deduction.delta).toBe(-4);
+    const later = await service(binding(digest)).run();
+    expect(later.report.families).toEqual([{ created: 0, deferred: 0, name: "inventory", preserved: 3, updated: 0 }]);
+  });
+
+  it("rejects a mode-changed or removed captured target without partial writes", async () => {
+    await prisma.productVariant.update({ data: { quantity: 2 }, where: { id: ids.v1 } });
+    await prisma.productVariant.update({ data: { quantity: null, stockMode: StockMode.INFINITE }, where: { id: ids.v2 } });
+    const history = await prisma.inventoryHistory.count({ where: { origin: "showcase-reset" } });
+    await expect(service(binding(digest)).run()).resolves.toMatchObject({ exitCode: SHOWCASE_RESET_EXIT_CODE.FAILURE, report: { failureCategory: "baseline_mismatch" } });
+    await expect(prisma.productVariant.findUnique({ where: { id: ids.v1 } })).resolves.toMatchObject({ quantity: 2 });
+    expect(await prisma.inventoryHistory.count({ where: { origin: "showcase-reset" } })).toBe(history);
+    await prisma.productVariant.update({ data: { quantity: 0, stockMode: StockMode.TRACKED }, where: { id: ids.v2 } });
+  });
+
+  it("waits for a checkout-style shared-gate writer and reconciles its committed result without a lost update", async () => {
+    await prisma.productVariant.update({ data: { quantity: 10 }, where: { id: ids.v1 } });
+    const writer = holdGate((callback) => new MutationGate().runShared(prisma, async (transaction) => {
+      await transaction.productVariant.update({ data: { quantity: 4 }, where: { id: ids.v1 } });
+      await callback();
+    }));
+    await writer.acquired;
+    const reset = service(binding(digest)).run();
+    await wait(300);
+    await expect(prisma.productVariant.findUnique({ where: { id: ids.v1 } })).resolves.toMatchObject({ quantity: 10 });
+    writer.release();
+    await writer.done;
+    const result = await reset;
+    expect(result.report.families).toEqual([{ created: 0, deferred: 0, name: "inventory", preserved: 2, updated: 1 }]);
+    await expect(prisma.productVariant.findUnique({ where: { id: ids.v1 } })).resolves.toMatchObject({ quantity: 10 });
+  }, 20_000);
+
+  function binding(sha256: string): NodeJS.ProcessEnv {
+    return { NODE_ENV: "test", SHOWCASE_BASELINE_DB_FINGERPRINT: identity.targetFingerprint, SHOWCASE_BASELINE_SHA256: sha256, SHOWCASE_MODE: "true" };
+  }
+
+  function service(environment: NodeJS.ProcessEnv): ShowcaseResetService {
+    // Every legacy restorer throws: any invocation in hosted mode fails the run and these tests.
+    return new ShowcaseResetService(prisma, new MutationGate(), mutex, new InventoryRepository(prisma), legacyRestorers, environment);
+  }
+
+  const mutex = new ShowcaseResetRunMutex();
+
+  async function seedOwnedDeduction(variantId: string, baseline: number, quantity: number): Promise<void> {
+    await prisma.user.create({ data: { email: `${ids.user}@example.test`, id: ids.user, passwordHash: "visitor", role: Role.CUSTOMER } });
+    await prisma.cart.create({ data: { id: ids.cart, status: CartStatus.ACTIVE, userId: ids.user } });
+    await prisma.order.create({ data: { cartId: ids.cart, customerEmail: `${ids.user}@example.test`, customerFirstName: "Visitor", customerLastName: "Order", customerSnapshot: {}, deliverySnapshot: {}, deliveryType: "SHIPPING", id: ids.order, inventoryEffectId: ids.effect, inventoryPolicy: OrderInventoryPolicy.LEDGER_MANAGED, number: `HOSTED-${suffix}`, shippingStatus: "TO_PACK", status: "PENDING", subtotal: "10.00", total: "10.00", userId: ids.user } });
+    await prisma.productVariant.update({ data: { quantity: baseline - quantity }, where: { id: variantId } });
+    await prisma.inventoryHistory.create({ data: { delta: -quantity, inventoryEffectId: ids.effect, movementKind: InventoryMovementKind.SALE_DEDUCTION, operation: InventoryOperation.SUBTRACT, origin: "checkout", productId: ids.productB, resultingQuantity: baseline - quantity, stockMode: StockMode.TRACKED, variantId } });
+  }
+
+  /** Test-only cleanup of the insert-only seal (table owner); the production role never has this path. */
+  async function withSealTriggersDisabled(action: (transaction: Prisma.TransactionClient) => Promise<unknown>): Promise<void> {
+    await prisma.$transaction(async (transaction) => {
+      for (const table of ["ShowcaseStockBaselineRow", "ShowcaseStockBaseline"]) await transaction.$executeRawUnsafe(`ALTER TABLE "${table}" DISABLE TRIGGER USER`);
+      await action(transaction);
+      for (const table of ["ShowcaseStockBaselineRow", "ShowcaseStockBaseline"]) await transaction.$executeRawUnsafe(`ALTER TABLE "${table}" ENABLE TRIGGER USER`);
     });
   }
 });
