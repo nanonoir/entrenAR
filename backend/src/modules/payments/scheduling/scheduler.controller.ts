@@ -14,10 +14,11 @@ import {
 } from "@nestjs/common";
 import { ApiExcludeController } from "@nestjs/swagger";
 import { SkipThrottle } from "@nestjs/throttler";
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 
 import { Public } from "../../../common/auth/public.decorator";
 import { ERROR_CODE } from "../../../common/errors/api-error.response";
+import { SHOWCASE_RESET_FAILURE_CATEGORY, SHOWCASE_RESET_OUTCOME, ShowcaseResetReport, type ShowcaseResetReportOutput } from "../../showcase-reset/showcase-reset.report";
 import type { SchedulerRuntime } from "./scheduler.config";
 import {
   SCHEDULER_CONTROLLER_PATH,
@@ -30,7 +31,28 @@ import type { ScheduledInvocationKind } from "./qstash.publisher";
 export const SCHEDULER_RUNTIME = Symbol("SCHEDULER_RUNTIME");
 export const SCHEDULED_WORK_HANDLERS = Symbol("SCHEDULED_WORK_HANDLERS");
 
+export const SHOWCASE_RESET_RUNNER = Symbol("SHOWCASE_RESET_RUNNER");
+
 export type ScheduledWorkHandlers = Partial<Record<ScheduledInvocationKind, ScheduledWorkHandler>>;
+
+/** Cron-only port; the manual command uses the service's separate entry point. */
+export interface ShowcaseResetRunner {
+  runForCron(invokedAt: Date): Promise<{ report: ShowcaseResetReportOutput }>;
+}
+
+export interface CronResetResult {
+  durationMs?: number;
+  failureCategory?: string;
+  outcome: string;
+  runId?: string;
+}
+
+export interface CronResponse {
+  ok: true;
+  reset?: CronResetResult;
+  status: string;
+  summary?: RecoverySummary;
+}
 
 function digest(value: string): Buffer {
   return createHash("sha256").update(value, "utf8").digest();
@@ -53,6 +75,7 @@ export class SchedulerController {
     private readonly runner: ScheduledWorkRunner,
     @Inject(SCHEDULER_RUNTIME) private readonly runtime: SchedulerRuntime,
     @Inject(SCHEDULED_WORK_HANDLERS) private readonly handlers: ScheduledWorkHandlers,
+    @Inject(SHOWCASE_RESET_RUNNER) private readonly resetRunner: ShowcaseResetRunner,
   ) {}
 
   @Post(SCHEDULER_QSTASH_ROUTE)
@@ -75,27 +98,69 @@ export class SchedulerController {
     throw this.unavailable();
   }
 
+  /**
+   * One daily invocation drives two independent capabilities: bounded payment recovery (needs the payment
+   * scheduler gate plus a registered handler) and the showcase reset (needs its own explicit gate). A failure
+   * or absence of one never prevents or masks the other.
+   */
   @Get(SCHEDULER_CRON_ROUTE)
-  async cron(@Headers("authorization") authorization: unknown): Promise<{ ok: true; status: string; summary?: RecoverySummary }> {
+  async cron(@Headers("authorization") authorization: unknown): Promise<CronResponse> {
     const secret = this.runtime.cronSecret;
     if (!secret) throw this.notFound();
     if (typeof authorization !== "string" || !timingSafeEqual(digest(authorization), digest(`Bearer ${secret}`))) {
       throw new UnauthorizedException({ code: ERROR_CODE.UNAUTHORIZED, message: "Invalid credentials.", ok: false });
     }
+
+    const invokedAt = new Date();
+    const recovery = await this.runRecovery();
+    const reset = this.runtime.showcaseReset ? await this.runReset(invokedAt) : undefined;
+    if (recovery.failed || reset?.failed) throw this.unavailable();
+    return {
+      ok: true,
+      status: recovery.status,
+      ...(recovery.summary ? { summary: recovery.summary } : {}),
+      ...(reset ? { reset: reset.result } : {}),
+    };
+  }
+
+  private async runRecovery(): Promise<{ status: string; summary?: RecoverySummary; failed?: true }> {
     // Without handlers a claim could only be abandoned; keep the database untouched until a domain registers one.
-    if (!this.runtime.qstash || Object.keys(this.handlers).length === 0) return { ok: true, status: "no_handlers" };
-    if (this.recovery) return { ok: true, status: "in_progress" };
+    if (!this.runtime.qstash || Object.keys(this.handlers).length === 0) return { status: "no_handlers" };
+    if (this.recovery) return { status: "in_progress" };
 
     const pass = this.runner.recover();
     this.recovery = pass;
     try {
-      return { ok: true, status: "recovered", summary: await pass };
+      return { status: "recovered", summary: await pass };
     } catch {
       this.logger.error(JSON.stringify({ event: "scheduler_recovery_failed" }));
-      throw this.unavailable();
+      return { failed: true, status: "failed" };
     } finally {
       this.recovery = null;
     }
+  }
+
+  private async runReset(invokedAt: Date): Promise<{ result: CronResetResult; failed?: true }> {
+    const fallback = new ShowcaseResetReport(randomUUID(), invokedAt.toISOString().slice(0, 10));
+    let report: ShowcaseResetReportOutput;
+    try {
+      ({ report } = await this.resetRunner.runForCron(invokedAt));
+    } catch {
+      report = fallback.complete(SHOWCASE_RESET_OUTCOME.FAILED, SHOWCASE_RESET_FAILURE_CATEGORY.UNEXPECTED);
+    }
+    const entry = JSON.stringify({ event: "showcase_reset_finished", ...report });
+    const result: CronResetResult = {
+      durationMs: report.durationMs,
+      ...(report.failureCategory === undefined ? {} : { failureCategory: report.failureCategory }),
+      outcome: report.outcome,
+      runId: report.runId,
+    };
+    if (report.outcome === SHOWCASE_RESET_OUTCOME.FAILED) {
+      this.logger.error(entry);
+      return { failed: true, result };
+    }
+    this.logger.log(entry);
+    return { result };
   }
 
   private notFound(): NotFoundException {

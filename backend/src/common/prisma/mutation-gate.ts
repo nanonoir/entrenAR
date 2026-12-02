@@ -37,13 +37,18 @@ export class MutationGate {
     options?: MutationTransactionOptions,
   ): Promise<T> {
     return prisma.$transaction(async (transaction) => {
-      await transaction.$executeRawUnsafe(`SET LOCAL lock_timeout = '${MUTATION_GATE_LOCK_TIMEOUT}'`);
-      await transaction.$executeRaw`SELECT pg_advisory_xact_lock(${MUTATION_GATE_LOCK_KEY})`;
+      await this.acquireExclusive(transaction);
       return callback(transaction);
     }, {
       ...options,
       timeout: Math.max(options?.timeout ?? 0, MUTATION_GATE_TRANSACTION_TIMEOUT_MS),
     });
+  }
+
+  /** Transaction-scoped exclusive lock for callers that own the surrounding transaction. */
+  async acquireExclusive(transaction: Prisma.TransactionClient): Promise<void> {
+    await transaction.$executeRawUnsafe(`SET LOCAL lock_timeout = '${MUTATION_GATE_LOCK_TIMEOUT}'`);
+    await transaction.$executeRaw`SELECT pg_advisory_xact_lock(${MUTATION_GATE_LOCK_KEY})`;
   }
 
   private async acquireShared(transaction: Prisma.TransactionClient): Promise<void> {

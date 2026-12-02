@@ -37,18 +37,37 @@ export class ShowcaseResetService {
     this.inventoryReconciler = new ShowcaseInventoryReconciler(inventoryRepository);
   }
 
-  async run(): Promise<ShowcaseResetRunResult> {
+  run(): Promise<ShowcaseResetRunResult> {
+    return this.execute();
+  }
+
+  runForCron(invokedAt: Date): Promise<ShowcaseResetRunResult> {
+    return this.execute(invokedAt.toISOString().slice(0, 10));
+  }
+
+  private async execute(operationalDate?: string): Promise<ShowcaseResetRunResult> {
     const runId = randomUUID();
-    const report = new ShowcaseResetReport(runId);
+    const report = new ShowcaseResetReport(runId, operationalDate);
     try {
-      const mutexResult = await this.runMutex.run(async () => {
-        await this.mutationGate.runExclusive(this.prisma, async (transaction) => {
-          for (const restorer of this.restorers) await restorer.restore(transaction, report);
-          await this.inventoryReconciler.reconcile(transaction, report, runId);
-        });
+      const mutexResult = await this.runMutex.run(this.prisma, async (transaction) => {
+        if (operationalDate !== undefined) {
+          // Claim the date before touching fixtures. Only commit makes the claim durable.
+          const { count } = await transaction.showcaseResetDay.createMany({
+            data: { operationalDate: new Date(`${operationalDate}T00:00:00.000Z`) },
+            skipDuplicates: true,
+          });
+          if (count === 0) return SHOWCASE_RESET_OUTCOME.SKIPPED;
+        }
+        await this.mutationGate.acquireExclusive(transaction);
+        for (const restorer of this.restorers) await restorer.restore(transaction, report);
+        await this.inventoryReconciler.reconcile(transaction, report, runId);
+        return SHOWCASE_RESET_OUTCOME.SUCCEEDED;
       });
       if (!mutexResult.acquired) {
         return { exitCode: SHOWCASE_RESET_EXIT_CODE.CONCURRENT_RUN, report: report.complete(SHOWCASE_RESET_OUTCOME.SKIPPED, SHOWCASE_RESET_FAILURE_CATEGORY.MUTEX_HELD) };
+      }
+      if (mutexResult.value === SHOWCASE_RESET_OUTCOME.SKIPPED) {
+        return { exitCode: SHOWCASE_RESET_EXIT_CODE.SUCCESS, report: report.complete(SHOWCASE_RESET_OUTCOME.SKIPPED, SHOWCASE_RESET_FAILURE_CATEGORY.ALREADY_COMPLETED) };
       }
       return { exitCode: SHOWCASE_RESET_EXIT_CODE.SUCCESS, report: report.complete(SHOWCASE_RESET_OUTCOME.SUCCEEDED) };
     } catch (error) {

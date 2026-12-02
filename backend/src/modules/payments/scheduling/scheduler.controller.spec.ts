@@ -1,4 +1,4 @@
-import { Body, Controller, NotFoundException, Post, ServiceUnavailableException, UnauthorizedException } from "@nestjs/common";
+import { Body, Controller, Logger, NotFoundException, Post, ServiceUnavailableException, UnauthorizedException } from "@nestjs/common";
 import { ConfigModule } from "@nestjs/config";
 import { ScheduleModule } from "@nestjs/schedule";
 import { Test } from "@nestjs/testing";
@@ -30,21 +30,38 @@ const SUMMARY = {
   processed: 0, processingRetries: 0, published: 0, unpublishedFailures: 0,
 };
 
-function build(options: { runtime?: Partial<SchedulerRuntime>; handlers?: ScheduledWorkHandlers; deliver?: unknown; recover?: unknown } = {}) {
+const RESET_RESULT = { durationMs: 5, outcome: "succeeded", runId: "run-1" };
+const RESET_REPORT = {
+  ...RESET_RESULT,
+  families: [{ created: 1, deferred: 2, name: "inventory", preserved: 3, updated: 4 }],
+  lockState: "acquired",
+  operationalDate: "2042-01-01",
+};
+
+function build(options: { runtime?: Partial<SchedulerRuntime>; handlers?: ScheduledWorkHandlers; deliver?: unknown; recover?: unknown; reset?: unknown } = {}) {
   const runtime = loadSchedulerRuntime(QSTASH_ENV);
   const runner = {
     deliver: jest.fn().mockResolvedValue(options.deliver ?? { ack: true, status: "completed" }),
     recover: jest.fn().mockImplementation(() => Promise.resolve(options.recover ?? SUMMARY)),
   };
+  const resetRunner = { runForCron: jest.fn().mockResolvedValue(options.reset ?? { exitCode: 0, report: RESET_REPORT }) };
   const handlers = options.handlers ?? { expire: { handle: jest.fn() } };
-  const controller = new SchedulerController(runner as unknown as ScheduledWorkRunner, { ...runtime, ...options.runtime }, handlers);
-  return { controller, runner };
+  const controller = new SchedulerController(runner as unknown as ScheduledWorkRunner, { ...runtime, ...options.runtime }, handlers, resetRunner);
+  return { controller, resetRunner, runner };
 }
 
 describe("loadSchedulerRuntime", () => {
   it("is disabled by default and unless explicitly true", () => {
-    expect(loadSchedulerRuntime({})).toEqual({ cronSecret: null, qstash: null });
-    expect(loadSchedulerRuntime({ ...QSTASH_ENV, PAYMENT_SCHEDULER_ENABLED: "yes" })).toEqual({ cronSecret: null, qstash: null });
+    expect(loadSchedulerRuntime({})).toEqual({ cronSecret: null, qstash: null, showcaseReset: false });
+    expect(loadSchedulerRuntime({ ...QSTASH_ENV, PAYMENT_SCHEDULER_ENABLED: "yes" })).toEqual({ cronSecret: null, qstash: null, showcaseReset: false });
+    expect(loadSchedulerRuntime({ ...QSTASH_ENV, SHOWCASE_RESET_CRON_ENABLED: "1" }).showcaseReset).toBe(false);
+  });
+
+  it("gates the reset independently from the payment scheduler", () => {
+    const resetOnly = loadSchedulerRuntime({ CRON_SECRET: SECRET, SHOWCASE_RESET_CRON_ENABLED: "true" });
+    expect(resetOnly).toEqual({ cronSecret: SECRET, qstash: null, showcaseReset: true });
+    expect(loadSchedulerRuntime({ SHOWCASE_RESET_CRON_ENABLED: "true" })).toMatchObject({ cronSecret: null, showcaseReset: true });
+    expect(loadSchedulerRuntime({ ...QSTASH_ENV, SHOWCASE_RESET_CRON_ENABLED: "" }).showcaseReset).toBe(false);
   });
 
   it("fails closed per capability", () => {
@@ -105,6 +122,80 @@ describe("SchedulerController.cron", () => {
     const { controller, runner } = build({ handlers: {} });
     await expect(controller.cron(`Bearer ${SECRET}`)).resolves.toMatchObject({ status: "no_handlers" });
     expect(runner.recover).not.toHaveBeenCalled();
+  });
+
+  it("never runs the reset while its gate is off, even when recovery runs", async () => {
+    const { controller, resetRunner } = build();
+    const response = await controller.cron(`Bearer ${SECRET}`);
+    expect(resetRunner.runForCron).not.toHaveBeenCalled();
+    expect(response).not.toHaveProperty("reset");
+  });
+
+  it("runs the reset with an empty registry and without the payment scheduler", async () => {
+    const { controller, resetRunner, runner } = build({ handlers: {}, runtime: { qstash: null, showcaseReset: true } });
+    await expect(controller.cron(`Bearer ${SECRET}`)).resolves.toEqual({ ok: true, reset: RESET_RESULT, status: "no_handlers" });
+    expect(resetRunner.runForCron).toHaveBeenCalledTimes(1);
+    expect(resetRunner.runForCron).toHaveBeenCalledWith(expect.any(Date));
+    expect(runner.recover).not.toHaveBeenCalled();
+  });
+
+  it("authenticates before the reset", async () => {
+    const { controller, resetRunner } = build({ runtime: { showcaseReset: true } });
+    await expect(controller.cron("Bearer nope")).rejects.toBeInstanceOf(UnauthorizedException);
+    expect(resetRunner.runForCron).not.toHaveBeenCalled();
+  });
+
+  it("isolates reset and recovery failures from each other", async () => {
+    const failedReset = build({ runtime: { showcaseReset: true }, reset: { exitCode: 1, report: { ...RESET_REPORT, failureCategory: "restoration_failed", outcome: "failed" } } });
+    await expect(failedReset.controller.cron(`Bearer ${SECRET}`)).rejects.toBeInstanceOf(ServiceUnavailableException);
+    expect(failedReset.runner.recover).toHaveBeenCalledTimes(1);
+
+    const failedRecovery = build({ runtime: { showcaseReset: true } });
+    failedRecovery.runner.recover.mockRejectedValueOnce(new Error("db down"));
+    await expect(failedRecovery.controller.cron(`Bearer ${SECRET}`)).rejects.toBeInstanceOf(ServiceUnavailableException);
+    expect(failedRecovery.resetRunner.runForCron).toHaveBeenCalledTimes(1);
+
+    const thrown = build({ runtime: { showcaseReset: true } });
+    thrown.resetRunner.runForCron.mockRejectedValueOnce(new Error("boom"));
+    await expect(thrown.controller.cron(`Bearer ${SECRET}`)).rejects.toBeInstanceOf(ServiceUnavailableException);
+    await expect(thrown.controller.cron(`Bearer ${SECRET}`)).resolves.toMatchObject({ reset: { outcome: "succeeded" } });
+  });
+
+  it.each(["mutex_held", "already_completed"])("reports %s as a sanitized, non-error skip", async (failureCategory) => {
+    const log = jest.spyOn(Logger.prototype, "log").mockImplementation(() => undefined);
+    const report = { ...RESET_REPORT, failureCategory, families: [], outcome: "skipped" };
+    try {
+      const { controller } = build({ runtime: { showcaseReset: true }, reset: { report } });
+      await expect(controller.cron(`Bearer ${SECRET}`)).resolves.toMatchObject({ reset: { failureCategory, outcome: "skipped" } });
+      expect(log).toHaveBeenCalledWith(JSON.stringify({ event: "showcase_reset_finished", ...report }));
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("logs family counts on success and failure, and never logs an unexpected error's private details", async () => {
+    const log = jest.spyOn(Logger.prototype, "log").mockImplementation(() => undefined);
+    const error = jest.spyOn(Logger.prototype, "error").mockImplementation(() => undefined);
+    try {
+      const { controller, resetRunner } = build({ runtime: { showcaseReset: true } });
+      await controller.cron(`Bearer ${SECRET}`);
+      expect(log).toHaveBeenCalledWith(JSON.stringify({ event: "showcase_reset_finished", ...RESET_REPORT }));
+
+      const failed = { ...RESET_REPORT, outcome: "failed", failureCategory: "restoration_failed" };
+      resetRunner.runForCron.mockResolvedValueOnce({ report: failed });
+      await expect(controller.cron(`Bearer ${SECRET}`)).rejects.toBeInstanceOf(ServiceUnavailableException);
+      expect(error).toHaveBeenCalledWith(JSON.stringify({ event: "showcase_reset_finished", ...failed }));
+
+      resetRunner.runForCron.mockRejectedValueOnce(new Error("visitor@example.test token=private"));
+      await expect(controller.cron(`Bearer ${SECRET}`)).rejects.toBeInstanceOf(ServiceUnavailableException);
+      const message: unknown = error.mock.calls[1]?.[0];
+      if (typeof message !== "string") throw new Error("Expected a structured reset log.");
+      expect(JSON.parse(message)).toMatchObject({ failureCategory: "unexpected", families: [], outcome: "failed" });
+      expect(message).not.toMatch(/visitor@example\.test|token=private/);
+    } finally {
+      log.mockRestore();
+      error.mockRestore();
+    }
   });
 
   it("does not overlap passes and reports failures as 503", async () => {

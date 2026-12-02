@@ -21,7 +21,9 @@ import { PaymentsTransaction } from "./payments-transaction";
 import { ScheduledWorkRepository } from "./scheduling/scheduled-work.repository";
 import { ScheduledWorkRunner } from "./scheduling/scheduled-work.runner";
 import { loadSchedulerRuntime, type SchedulerRuntime } from "./scheduling/scheduler.config";
-import { SCHEDULED_WORK_HANDLERS, SCHEDULER_RUNTIME, SchedulerController, type ScheduledWorkHandlers } from "./scheduling/scheduler.controller";
+import { SCHEDULED_WORK_HANDLERS, SCHEDULER_RUNTIME, SHOWCASE_RESET_RUNNER, SchedulerController, type ScheduledWorkHandlers } from "./scheduling/scheduler.controller";
+import { ShowcaseResetModule } from "../showcase-reset/showcase-reset.module";
+import { ShowcaseResetService } from "../showcase-reset/showcase-reset.service";
 
 @Module({
   controllers: [PaymentsController, MercadoPagoWebhookController, SchedulerController],
@@ -34,7 +36,7 @@ import { SCHEDULED_WORK_HANDLERS, SCHEDULER_RUNTIME, SchedulerController, type S
     PaymentStatusService,
     PaymentUnknownResolutionService,
   ],
-  imports: [InventoryModule],
+  imports: [InventoryModule, ShowcaseResetModule],
   providers: [
     { provide: MERCADOPAGO_ORDERS_PORT, useClass: MercadoPagoHttpOrdersAdapter },
     PaymentCircuitService,
@@ -54,6 +56,8 @@ import { SCHEDULED_WORK_HANDLERS, SCHEDULER_RUNTIME, SchedulerController, type S
     { provide: SCHEDULER_RUNTIME, useFactory: () => loadSchedulerRuntime(process.env) },
     // Domain handlers (expire/reconcile/reset) replace this empty registry; none exist yet.
     { provide: SCHEDULED_WORK_HANDLERS, useValue: {} satisfies ScheduledWorkHandlers },
+    // The daily cron reaches the reset only through this port; it runs solely behind SHOWCASE_RESET_CRON_ENABLED.
+    { provide: SHOWCASE_RESET_RUNNER, useExisting: ShowcaseResetService },
     {
       inject: [ScheduledWorkRepository, SCHEDULER_RUNTIME, SCHEDULED_WORK_HANDLERS],
       provide: ScheduledWorkRunner,

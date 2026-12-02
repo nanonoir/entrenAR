@@ -345,13 +345,20 @@ describe("showcase reset atomic inventory command", () => {
   const checkout = new CheckoutPrerequisitesFixtureRestorer();
   const orderDependent = new OrderDependentCrmFixtureRestorer();
   const mutex = new ShowcaseResetRunMutex();
+  const cronDates = ["2042-01-01", "2042-01-02", "2042-01-03", "2042-01-04"].map(
+    (date) => new Date(`${date}T00:00:00.000Z`),
+  );
 
   beforeAll(() => {
     if (!databaseUrl) throw new Error("DATABASE_URL is required for showcase reset integration tests.");
   });
 
   afterAll(async () => {
-    await prisma.$disconnect();
+    try {
+      if (databaseUrl) await prisma.showcaseResetDay.deleteMany({ where: { operationalDate: { in: cronDates } } });
+    } finally {
+      await prisma.$disconnect();
+    }
   });
 
   it("reconciles changed canonical stock, preserves unknown targets and history, and makes no-op runs history-free", async () => {
@@ -391,7 +398,7 @@ describe("showcase reset atomic inventory command", () => {
     const mutexAcquired = new Promise<void>((resolve) => {
       notifyMutexAcquired = resolve;
     });
-    const holder = mutex.run(async () => {
+    const holder = mutex.run(prisma, async () => {
       notifyMutexAcquired?.();
       await new Promise<void>((resolve) => {
         releaseMutex = resolve;
@@ -409,6 +416,26 @@ describe("showcase reset atomic inventory command", () => {
     expect(timeoutResult.report.failureCategory).toBe("lock_timeout");
     sharedHolder.release();
     await sharedHolder.done;
+  }, 15_000);
+
+  it("lets exactly one of several simultaneous resets mutate and skips the rest without a session lock", async () => {
+    await restoreBaseline();
+    let release: (() => void) | undefined;
+    const slowRestorer: FixtureRestorer = {
+      family: "sales",
+      async restore(): Promise<void> {
+        await new Promise<void>((resolve) => { release = resolve; });
+      },
+    };
+    const first = createResetService([catalog, slowRestorer]).run();
+    await wait(300);
+    const others = await Promise.all([createResetService().run(), createResetService().run()]);
+    expect(others.map((result) => result.exitCode)).toEqual([SHOWCASE_RESET_EXIT_CODE.CONCURRENT_RUN, SHOWCASE_RESET_EXIT_CODE.CONCURRENT_RUN]);
+    release?.();
+    await expect(first).resolves.toMatchObject({ exitCode: SHOWCASE_RESET_EXIT_CODE.SUCCESS });
+
+    // The transaction-scoped lock disappears with the transaction.
+    await expect(createResetService().run()).resolves.toMatchObject({ exitCode: SHOWCASE_RESET_EXIT_CODE.SUCCESS });
   }, 15_000);
 
   it("rolls back restored families and reconciliation history when a required family fails", async () => {
@@ -432,8 +459,92 @@ describe("showcase reset atomic inventory command", () => {
     await expect(createResetService().run()).resolves.toMatchObject({ exitCode: SHOWCASE_RESET_EXIT_CODE.SUCCESS });
   });
 
-  function createResetService(restorers: readonly FixtureRestorer[] = [catalog, commerce, checkout, orderDependent]): ShowcaseResetService {
-    return new ShowcaseResetService(prisma, new MutationGate(), mutex, new InventoryRepository(prisma), restorers);
+  it("deduplicates consecutive cron invocations by UTC date without affecting manual resets", async () => {
+    const invokedAt = new Date("2042-01-01T20:59:59-03:00");
+    const nextUtcDay = new Date("2042-01-01T21:00:00-03:00");
+    const service = createResetService();
+    await expect(service.run()).resolves.toMatchObject({ exitCode: SHOWCASE_RESET_EXIT_CODE.SUCCESS });
+    await expect(prisma.showcaseResetDay.findUnique({ where: { operationalDate: cronDates[0] } })).resolves.toBeNull();
+
+    await expect(service.runForCron(invokedAt)).resolves.toMatchObject({
+      report: { operationalDate: "2042-01-01", outcome: "succeeded" },
+    });
+    await prisma.product.update({ data: { name: "Changed after cron" }, where: { id: "p-creatine" } });
+    await expect(createResetService().runForCron(invokedAt)).resolves.toMatchObject({
+      exitCode: SHOWCASE_RESET_EXIT_CODE.SUCCESS,
+      report: { failureCategory: "already_completed", families: [], operationalDate: "2042-01-01", outcome: "skipped" },
+    });
+    await expect(prisma.product.findUnique({ where: { id: "p-creatine" } })).resolves.toMatchObject({ name: "Changed after cron" });
+    await expect(service.run()).resolves.toMatchObject({ exitCode: SHOWCASE_RESET_EXIT_CODE.SUCCESS });
+    await expect(prisma.product.findUnique({ where: { id: "p-creatine" } })).resolves.toMatchObject({ name: "Creatina Monohidrato 300g" });
+    await expect(service.runForCron(nextUtcDay)).resolves.toMatchObject({
+      report: { operationalDate: "2042-01-02", outcome: "succeeded" },
+    });
+    await expect(prisma.showcaseResetDay.count({ where: { operationalDate: { in: cronDates.slice(0, 2) } } })).resolves.toBe(2);
+  });
+
+  it("lets only one concurrent cron reset mutate across independent database clients", async () => {
+    const invokedAt = new Date("2042-01-03T12:00:00Z");
+    const secondClient = new PrismaService();
+    await restoreBaseline();
+    const { acquired, done, release } = holdGate(async (pause) => {
+      const slowRestorer: FixtureRestorer = { family: "sales", restore: pause };
+      await expect(createResetService([catalog, slowRestorer]).runForCron(invokedAt)).resolves.toMatchObject({
+        report: { outcome: "succeeded" },
+      });
+    });
+    try {
+      await acquired;
+      await expect(secondClient.showcaseResetDay.findUnique({ where: { operationalDate: cronDates[2] } })).resolves.toBeNull();
+      await expect(createResetService(undefined, secondClient).runForCron(invokedAt)).resolves.toMatchObject({
+        exitCode: SHOWCASE_RESET_EXIT_CODE.CONCURRENT_RUN,
+        report: { failureCategory: "mutex_held", families: [], outcome: "skipped" },
+      });
+    } finally {
+      release();
+      try {
+        await done;
+      } finally {
+        await secondClient.$disconnect();
+      }
+    }
+    await expect(createResetService().runForCron(invokedAt)).resolves.toMatchObject({
+      report: { failureCategory: "already_completed", outcome: "skipped" },
+    });
+  });
+
+  it("rolls back a cron marker with fixture changes and permits retry on the same UTC date", async () => {
+    const invokedAt = new Date("2042-01-04T00:00:00Z");
+    await restoreBaseline();
+    await prisma.product.update({ data: { name: "Changed before cron rollback" }, where: { id: "p-creatine" } });
+    const failingRestorer: FixtureRestorer = {
+      family: "sales",
+      async restore() {
+        throw new Error("sample@example.test token=test-secret");
+      },
+    };
+    const failed = await createResetService([catalog, failingRestorer]).runForCron(invokedAt);
+    expect(failed).toMatchObject({
+      exitCode: SHOWCASE_RESET_EXIT_CODE.FAILURE,
+      report: {
+        failureCategory: "restoration_failed",
+        families: [expect.objectContaining({ created: expect.any(Number), name: "catalog", updated: expect.any(Number) })],
+        outcome: "failed",
+      },
+    });
+    expect(JSON.stringify(failed.report)).not.toMatch(/sample@example\.test|test-secret/);
+    await expect(prisma.showcaseResetDay.findUnique({ where: { operationalDate: invokedAt } })).resolves.toBeNull();
+    await expect(prisma.product.findUnique({ where: { id: "p-creatine" } })).resolves.toMatchObject({ name: "Changed before cron rollback" });
+    await expect(createResetService().runForCron(invokedAt)).resolves.toMatchObject({ report: { outcome: "succeeded" } });
+    await expect(prisma.showcaseResetDay.findUnique({ where: { operationalDate: invokedAt } })).resolves.toEqual({ operationalDate: invokedAt });
+    await expect(prisma.product.findUnique({ where: { id: "p-creatine" } })).resolves.toMatchObject({ name: "Creatina Monohidrato 300g" });
+  });
+
+  function createResetService(
+    restorers: readonly FixtureRestorer[] = [catalog, commerce, checkout, orderDependent],
+    client = prisma,
+  ): ShowcaseResetService {
+    return new ShowcaseResetService(client, new MutationGate(), mutex, new InventoryRepository(client), restorers);
   }
 
   async function restoreBaseline(): Promise<void> {

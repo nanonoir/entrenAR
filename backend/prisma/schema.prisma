@@ -1023,6 +1023,11 @@ model ScheduledWork {
   @@index([status, deadline])
 }
 
+/// A committed showcase reset triggered by cron, at most once per UTC operational date.
+model ShowcaseResetDay {
+  operationalDate DateTime @id @db.Date
+}
+
 model OrderHistory {
   id          String                 @id @default(cuid())
   orderId     String

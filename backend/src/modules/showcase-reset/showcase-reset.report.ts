@@ -1,6 +1,7 @@
 import type { ShowcaseFixtureFamilyName } from "./fixtures/showcase-fixture-manifest";
 
 const SHOWCASE_RESET_FAILURE_CATEGORY = {
+  ALREADY_COMPLETED: "already_completed",
   LOCK_TIMEOUT: "lock_timeout",
   MUTEX_HELD: "mutex_held",
   RESTORATION_FAILED: "restoration_failed",
@@ -40,6 +41,7 @@ interface ShowcaseResetReportOutput {
   failureCategory?: ShowcaseResetFailureCategory;
   families: readonly ShowcaseResetFamilyReport[];
   lockState: ShowcaseResetLockState;
+  operationalDate?: string;
   outcome: ShowcaseResetOutcome;
   runId: string;
 }
@@ -48,14 +50,15 @@ class ShowcaseResetReport {
   private readonly families = new Map<ShowcaseFixtureFamilyName, ShowcaseResetFamilyCounts>();
   private readonly startedAt = Date.now();
 
-  constructor(private readonly runId: string) {}
+  constructor(private readonly runId: string, private readonly operationalDate?: string) {}
 
   recordFailure(_error: unknown): void {
     // Deliberately discard raw error details: they may contain PII or credentials.
   }
 
   recordFamily(family: ShowcaseFixtureFamilyName, counts: ShowcaseResetFamilyCounts): void {
-    this.families.set(family, { ...counts });
+    const { created, deferred, preserved, updated } = counts;
+    this.families.set(family, { created, ...(deferred === undefined ? {} : { deferred }), preserved, updated });
   }
 
   complete(outcome: ShowcaseResetOutcome, failureCategory?: ShowcaseResetFailureCategory): ShowcaseResetReportOutput {
@@ -68,6 +71,7 @@ class ShowcaseResetReport {
       ...(failureCategory === undefined ? {} : { failureCategory }),
       families,
       lockState: this.lockStateFor(outcome, failureCategory),
+      ...(this.operationalDate === undefined ? {} : { operationalDate: this.operationalDate }),
       outcome,
       runId: this.runId,
     };
@@ -76,7 +80,8 @@ class ShowcaseResetReport {
   private lockStateFor(outcome: ShowcaseResetOutcome, failureCategory?: ShowcaseResetFailureCategory): ShowcaseResetLockState {
     if (failureCategory === SHOWCASE_RESET_FAILURE_CATEGORY.MUTEX_HELD) return SHOWCASE_RESET_LOCK_STATE.HELD;
     if (failureCategory === SHOWCASE_RESET_FAILURE_CATEGORY.LOCK_TIMEOUT) return SHOWCASE_RESET_LOCK_STATE.TIMED_OUT;
-    return outcome === SHOWCASE_RESET_OUTCOME.SUCCEEDED ? SHOWCASE_RESET_LOCK_STATE.ACQUIRED : SHOWCASE_RESET_LOCK_STATE.UNAVAILABLE;
+    return outcome === SHOWCASE_RESET_OUTCOME.SUCCEEDED || failureCategory === SHOWCASE_RESET_FAILURE_CATEGORY.ALREADY_COMPLETED
+      ? SHOWCASE_RESET_LOCK_STATE.ACQUIRED : SHOWCASE_RESET_LOCK_STATE.UNAVAILABLE;
   }
 }
 
