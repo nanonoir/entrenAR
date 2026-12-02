@@ -986,6 +986,43 @@ model PaymentNotification {
   @@index([attemptId])
 }
 
+enum ScheduledWorkKind {
+  EXPIRE
+  RECONCILE
+  RESET
+}
+
+enum ScheduledWorkStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  CANCELLED
+  FAILED
+}
+
+/// Durable, versioned deadline. The broker only wakes the consumer; this row is the authority.
+/// One row per (kind, subjectKey); every reschedule, cancel or retry advances `generation`.
+model ScheduledWork {
+  id                  String              @id
+  kind                ScheduledWorkKind
+  subjectKey          String
+  generation          Int                 @default(1)
+  deadline            DateTime
+  status              ScheduledWorkStatus @default(PENDING)
+  publishedGeneration Int                 @default(0)
+  publishedAt         DateTime?
+  leaseUntil          DateTime?
+  leaseFence          Int                 @default(0)
+  attempts            Int                 @default(0)
+  lastError           String?
+  completedAt         DateTime?
+  createdAt           DateTime            @default(now())
+  updatedAt           DateTime            @updatedAt
+
+  @@unique([kind, subjectKey])
+  @@index([status, deadline])
+}
+
 model OrderHistory {
   id          String                 @id @default(cuid())
   orderId     String

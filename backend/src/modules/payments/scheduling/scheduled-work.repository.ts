@@ -1,0 +1,246 @@
+import { Injectable } from "@nestjs/common";
+import { randomBytes } from "node:crypto";
+
+import { PrismaService } from "../../../common/prisma/prisma.service";
+import { Prisma } from "../../../generated/prisma/client";
+import type { ScheduledInvocation, ScheduledInvocationIdentity, ScheduledInvocationKind } from "./qstash.publisher";
+
+export const SCHEDULED_WORK_LEASE_SECONDS = 60;
+export const SCHEDULED_WORK_MAX_CLAIM_BATCH = 20;
+
+/** Mutations accept the caller's transaction so a deadline commits atomically with the business change it guards. */
+export type ScheduledWorkExecutor = Pick<Prisma.TransactionClient, "$queryRaw">;
+
+export interface ScheduleRequest {
+  deadline: Date;
+  kind: ScheduledInvocationKind;
+  /** Stable identity of the guarded subject (order, attempt or reset slot). Never exposed to the broker. */
+  subjectKey: string;
+}
+
+/** Fence-bearing handle of a claimed row; every later write is conditional on it. */
+export interface ScheduledWorkClaim extends ScheduledInvocation {
+  attempts: number;
+  leaseFence: number;
+  subjectKey: string;
+}
+
+interface ClaimRow {
+  attempts: number;
+  deadline: Date;
+  generation: number;
+  id: string;
+  kind: string;
+  leaseFence: number;
+  subjectKey: string;
+}
+
+interface WorkRow {
+  deadline: Date;
+  generation: number;
+  id: string;
+  kind: string;
+}
+
+const lower = (kind: string): ScheduledInvocationKind => kind.toLowerCase() as ScheduledInvocationKind;
+const upper = (kind: ScheduledInvocationKind): string => kind.toUpperCase();
+const DB_NOW = Prisma.sql`(clock_timestamp() AT TIME ZONE 'UTC')`;
+
+function toClaim(row: ClaimRow): ScheduledWorkClaim {
+  return {
+    attempts: row.attempts,
+    deadline: row.deadline,
+    generation: row.generation,
+    id: row.id,
+    kind: lower(row.kind),
+    leaseFence: row.leaseFence,
+    subjectKey: row.subjectKey,
+  };
+}
+
+function toInvocation(row: WorkRow): ScheduledInvocation {
+  return { deadline: row.deadline, generation: row.generation, id: row.id, kind: lower(row.kind) };
+}
+
+/**
+ * Persistence of versioned deadlines. The row is the authority: a broker message only carries
+ * (id, generation, kind) and is honoured only while it still matches the persisted generation and a live lease.
+ */
+@Injectable()
+export class ScheduledWorkRepository {
+  constructor(private readonly prisma: PrismaService) {}
+
+  /**
+   * Creates the row or reschedules it. The same pending deadline is a no-op (same generation, so the publish
+   * stays deduplicated); any other deadline, or reviving a terminal row, advances the generation and the fence,
+   * which invalidates in-flight holders and older broker messages.
+   */
+  async schedule(executor: ScheduledWorkExecutor, request: ScheduleRequest): Promise<ScheduledInvocation> {
+    const deadline = request.deadline.toISOString();
+    const rows = await executor.$queryRaw<WorkRow[]>(Prisma.sql`
+      INSERT INTO "ScheduledWork" ("id", "kind", "subjectKey", "deadline", "updatedAt")
+      VALUES (${newWorkId()}, ${upper(request.kind)}::"ScheduledWorkKind", ${request.subjectKey},
+              ${deadline}::timestamptz AT TIME ZONE 'UTC', ${DB_NOW})
+      ON CONFLICT ("kind", "subjectKey") DO UPDATE SET
+        "generation" = CASE WHEN "ScheduledWork"."status" IN ('PENDING', 'PROCESSING') AND "ScheduledWork"."deadline" = EXCLUDED."deadline"
+          THEN "ScheduledWork"."generation" ELSE "ScheduledWork"."generation" + 1 END,
+        "leaseFence" = CASE WHEN "ScheduledWork"."status" IN ('PENDING', 'PROCESSING') AND "ScheduledWork"."deadline" = EXCLUDED."deadline"
+          THEN "ScheduledWork"."leaseFence" ELSE "ScheduledWork"."leaseFence" + 1 END,
+        "status" = CASE WHEN "ScheduledWork"."status" IN ('PENDING', 'PROCESSING') AND "ScheduledWork"."deadline" = EXCLUDED."deadline"
+          THEN "ScheduledWork"."status" ELSE 'PENDING'::"ScheduledWorkStatus" END,
+        "leaseUntil" = CASE WHEN "ScheduledWork"."status" IN ('PENDING', 'PROCESSING') AND "ScheduledWork"."deadline" = EXCLUDED."deadline"
+          THEN "ScheduledWork"."leaseUntil" ELSE NULL END,
+        "attempts" = CASE WHEN "ScheduledWork"."status" IN ('PENDING', 'PROCESSING') AND "ScheduledWork"."deadline" = EXCLUDED."deadline"
+          THEN "ScheduledWork"."attempts" ELSE 0 END,
+        "lastError" = CASE WHEN "ScheduledWork"."status" IN ('PENDING', 'PROCESSING') AND "ScheduledWork"."deadline" = EXCLUDED."deadline"
+          THEN "ScheduledWork"."lastError" ELSE NULL END,
+        "completedAt" = CASE WHEN "ScheduledWork"."status" IN ('PENDING', 'PROCESSING') AND "ScheduledWork"."deadline" = EXCLUDED."deadline"
+          THEN "ScheduledWork"."completedAt" ELSE NULL END,
+        "deadline" = EXCLUDED."deadline",
+        "updatedAt" = ${DB_NOW}
+      RETURNING "id", "kind", "generation", "deadline"
+    `);
+    const row = rows[0];
+    if (!row) throw new Error("Scheduled work could not be persisted.");
+    return toInvocation(row);
+  }
+
+  /** Withdraws unresolved work. The generation and fence advance so late messages and holders are rejected. */
+  async cancel(executor: ScheduledWorkExecutor, kind: ScheduledInvocationKind, subjectKey: string): Promise<boolean> {
+    const rows = await executor.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+      UPDATE "ScheduledWork"
+      SET "status" = 'CANCELLED'::"ScheduledWorkStatus", "generation" = "generation" + 1,
+          "leaseFence" = "leaseFence" + 1, "leaseUntil" = NULL, "updatedAt" = ${DB_NOW}
+      WHERE "kind" = ${upper(kind)}::"ScheduledWorkKind" AND "subjectKey" = ${subjectKey}
+        AND "status" IN ('PENDING', 'PROCESSING')
+      RETURNING "id"
+    `);
+    return rows.length > 0;
+  }
+
+  /** Claims one due row for the exact generation a broker message carries. Null means stale, not due, or leased. */
+  async claim(identity: ScheduledInvocationIdentity): Promise<ScheduledWorkClaim | null> {
+    const rows = await this.prisma.$queryRaw<ClaimRow[]>(Prisma.sql`
+      UPDATE "ScheduledWork"
+      SET "status" = 'PROCESSING'::"ScheduledWorkStatus",
+          "leaseUntil" = ${DB_NOW} + make_interval(secs => ${SCHEDULED_WORK_LEASE_SECONDS}),
+          "leaseFence" = "leaseFence" + 1, "attempts" = "attempts" + 1, "updatedAt" = ${DB_NOW}
+      WHERE "id" IN (
+        SELECT "id" FROM "ScheduledWork"
+        WHERE "id" = ${identity.id} AND "generation" = ${identity.generation}
+          AND "kind" = ${upper(identity.kind)}::"ScheduledWorkKind"
+          AND ${dueCondition()}
+        FOR UPDATE SKIP LOCKED
+      )
+      RETURNING "id", "kind", "subjectKey", "generation", "deadline", "leaseFence", "attempts"
+    `);
+    return rows[0] ? toClaim(rows[0]) : null;
+  }
+
+  /** Bounded recovery claim of due rows (pending past deadline or lease expired), oldest deadline first. */
+  async claimDue(limit: number, kinds?: readonly ScheduledInvocationKind[]): Promise<ScheduledWorkClaim[]> {
+    const bounded = Math.min(Math.max(Math.trunc(limit), 1), SCHEDULED_WORK_MAX_CLAIM_BATCH);
+    const kindFilter = kinds?.length
+      ? Prisma.sql`AND "kind" IN (${Prisma.join(kinds.map((kind) => Prisma.sql`${upper(kind)}::"ScheduledWorkKind"`))})`
+      : Prisma.empty;
+    const rows = await this.prisma.$queryRaw<ClaimRow[]>(Prisma.sql`
+      UPDATE "ScheduledWork"
+      SET "status" = 'PROCESSING'::"ScheduledWorkStatus",
+          "leaseUntil" = ${DB_NOW} + make_interval(secs => ${SCHEDULED_WORK_LEASE_SECONDS}),
+          "leaseFence" = "leaseFence" + 1, "attempts" = "attempts" + 1, "updatedAt" = ${DB_NOW}
+      WHERE "id" IN (
+        SELECT "id" FROM "ScheduledWork"
+        WHERE ${dueCondition()} ${kindFilter}
+        ORDER BY "deadline" ASC
+        LIMIT ${bounded}
+        FOR UPDATE SKIP LOCKED
+      )
+      RETURNING "id", "kind", "subjectKey", "generation", "deadline", "leaseFence", "attempts"
+    `);
+    return rows.map(toClaim);
+  }
+
+  /** Extends a live lease. False means the lease expired or the fence was lost. */
+  async extendLease(claim: ScheduledWorkClaim): Promise<boolean> {
+    return (await this.fenced(claim, Prisma.sql`"leaseUntil" = ${DB_NOW} + make_interval(secs => ${SCHEDULED_WORK_LEASE_SECONDS})`)) > 0;
+  }
+
+  async complete(claim: ScheduledWorkClaim): Promise<boolean> {
+    return (await this.fenced(claim, Prisma.sql`"status" = 'COMPLETED'::"ScheduledWorkStatus", "leaseUntil" = NULL, "completedAt" = ${DB_NOW}`)) > 0;
+  }
+
+  /** Terminal failure with a short machine code (never provider payloads). */
+  async fail(claim: ScheduledWorkClaim, reason: string): Promise<boolean> {
+    return (
+      (await this.fenced(
+        claim,
+        Prisma.sql`"status" = 'FAILED'::"ScheduledWorkStatus", "leaseUntil" = NULL, "lastError" = ${reason.slice(0, 120)}`,
+      )) > 0
+    );
+  }
+
+  /** Returns the row to PENDING with a new deadline; the generation advances so it is republished. */
+  async retry(claim: ScheduledWorkClaim, nextDeadline: Date, reason?: string): Promise<boolean> {
+    return (
+      (await this.fenced(
+        claim,
+        Prisma.sql`"status" = 'PENDING'::"ScheduledWorkStatus", "leaseUntil" = NULL, "generation" = "generation" + 1,
+          "deadline" = ${nextDeadline.toISOString()}::timestamptz AT TIME ZONE 'UTC', "lastError" = ${reason?.slice(0, 120) ?? null}`,
+      )) > 0
+    );
+  }
+
+  /** Unresolved rows whose current generation was never accepted by the broker (commit/publish gap). */
+  async unpublished(limit: number): Promise<ScheduledInvocation[]> {
+    const bounded = Math.min(Math.max(Math.trunc(limit), 1), 100);
+    const rows = await this.prisma.$queryRaw<WorkRow[]>(Prisma.sql`
+      SELECT "id", "kind", "generation", "deadline" FROM "ScheduledWork"
+      WHERE "status" = 'PENDING'::"ScheduledWorkStatus" AND "publishedGeneration" < "generation"
+      ORDER BY "deadline" ASC
+      LIMIT ${bounded}
+    `);
+    return rows.map(toInvocation);
+  }
+
+  /** Records broker acceptance for exactly this generation; a newer generation stays unpublished. */
+  async markPublished(identity: ScheduledInvocationIdentity): Promise<boolean> {
+    const rows = await this.prisma.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+      UPDATE "ScheduledWork"
+      SET "publishedGeneration" = "generation", "publishedAt" = ${DB_NOW}, "updatedAt" = ${DB_NOW}
+      WHERE "id" = ${identity.id} AND "generation" = ${identity.generation}
+        AND "kind" = ${upper(identity.kind)}::"ScheduledWorkKind"
+        AND "status" IN ('PENDING', 'PROCESSING') AND "publishedGeneration" < "generation"
+      RETURNING "id"
+    `);
+    return rows.length > 0;
+  }
+
+  private async fenced(claim: ScheduledWorkClaim, assignments: Prisma.Sql): Promise<number> {
+    // Lock before checking the wall clock: even a lock-only blocker can outlast the lease.
+    const rows = await this.prisma.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+      WITH locked AS MATERIALIZED (
+        SELECT "id", "leaseUntil" FROM "ScheduledWork"
+        WHERE "id" = ${claim.id} AND "leaseFence" = ${claim.leaseFence}
+          AND "status" = 'PROCESSING'::"ScheduledWorkStatus"
+        FOR UPDATE
+      )
+      UPDATE "ScheduledWork"
+      SET ${assignments}, "updatedAt" = ${DB_NOW}
+      FROM locked
+      WHERE "ScheduledWork"."id" = locked."id" AND locked."leaseUntil" > ${DB_NOW}
+      RETURNING "ScheduledWork"."id"
+    `);
+    return rows.length;
+  }
+}
+
+function dueCondition(): Prisma.Sql {
+  return Prisma.sql`(
+    ("status" = 'PENDING'::"ScheduledWorkStatus" AND "deadline" <= ${DB_NOW})
+    OR ("status" = 'PROCESSING'::"ScheduledWorkStatus" AND "leaseUntil" <= ${DB_NOW})
+  )`;
+}
+
+function newWorkId(): string {
+  return randomBytes(16).toString("base64url");
+}
