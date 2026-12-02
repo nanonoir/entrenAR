@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { showcaseAllowsNewCardPayments } from "./showcase.policy";
 import { VERCEL_STAGING_BUILD } from "./vercel-build-profile";
 
 export const NODE_ENV = {
@@ -157,21 +158,52 @@ const appConfigSchema = z.object({
 
 type EnvironmentVariables = Readonly<Record<string, string | undefined>>;
 
+/** Only the exact value `enabled` opens Sandbox card payments on Vercel; anything else keeps the closed profile. */
+export const SHOWCASE_SANDBOX_PAYMENTS_ENABLED = "enabled";
+
+const VERCEL_FORCED_PROFILE = {
+  NODE_ENV: NODE_ENV.PRODUCTION,
+  PAYMENT_WORKERS_ENABLED: "false",
+  SHOWCASE_MODE: "true",
+} as const;
+const VERCEL_CLOSED_PAYMENTS = {
+  MERCADOPAGO_ACCESS_TOKEN: undefined,
+  MERCADOPAGO_ENVIRONMENT: undefined,
+  MERCADOPAGO_WEBHOOK_SECRET: undefined,
+  MERCADOPAGO_SHOWCASE_ACCESS_TOKEN_SHA256: undefined,
+  MERCADOPAGO_SHOWCASE_PUBLIC_KEY: undefined,
+  MERCADOPAGO_SHOWCASE_PUBLIC_KEY_SHA256: undefined,
+} as const;
+
+/**
+ * Vercel runs a closed profile. The explicit Sandbox opt-in keeps Mercado Pago settings only when they validate as a
+ * pinned Sandbox integration; any failure falls back to the closed profile (integration unavailable, backend starts).
+ */
+function loadVercelConfig(environment: EnvironmentVariables): AppConfig {
+  const closed = parseAppConfig({ ...environment, ...VERCEL_CLOSED_PAYMENTS, ...VERCEL_FORCED_PROFILE });
+  if (environment["SHOWCASE_SANDBOX_PAYMENTS"] !== SHOWCASE_SANDBOX_PAYMENTS_ENABLED) return closed;
+
+  let reason = "invalid_payment_settings";
+  if (environment["MERCADOPAGO_ENVIRONMENT"]?.trim() === MERCADOPAGO_ENVIRONMENT.TEST) {
+    const result = appConfigSchema.safeParse({ ...environment, ...VERCEL_FORCED_PROFILE });
+    if (result.success) {
+      const opened = buildAppConfig(result.data);
+      if (opened.mercadoPago && showcaseAllowsNewCardPayments(opened.mercadoPago)) return opened;
+      reason = "missing_or_mismatched_pins";
+    }
+  } else {
+    reason = "environment_not_test";
+  }
+  // Static message only: never log credential values, pins or parser details.
+  console.warn(JSON.stringify({ event: "showcase_sandbox_payments_closed", reason }));
+  return closed;
+}
+
 export function loadAppConfig(environment: EnvironmentVariables = process.env): AppConfig {
-  const input = isVercelRuntime(environment)
-    ? {
-        ...environment,
-        MERCADOPAGO_ACCESS_TOKEN: undefined,
-        MERCADOPAGO_ENVIRONMENT: undefined,
-        MERCADOPAGO_WEBHOOK_SECRET: undefined,
-        MERCADOPAGO_SHOWCASE_ACCESS_TOKEN_SHA256: undefined,
-        MERCADOPAGO_SHOWCASE_PUBLIC_KEY: undefined,
-        MERCADOPAGO_SHOWCASE_PUBLIC_KEY_SHA256: undefined,
-        NODE_ENV: NODE_ENV.PRODUCTION,
-        PAYMENT_WORKERS_ENABLED: "false",
-        SHOWCASE_MODE: "true",
-      }
-    : environment;
+  return isVercelRuntime(environment) ? loadVercelConfig(environment) : parseAppConfig(environment);
+}
+
+function parseAppConfig(input: EnvironmentVariables): AppConfig {
   const result = appConfigSchema.safeParse(input);
 
   if (!result.success) {
@@ -182,7 +214,10 @@ export function loadAppConfig(environment: EnvironmentVariables = process.env): 
     throw new Error(`Invalid backend configuration:\n${details}`);
   }
 
-  const parsed = result.data;
+  return buildAppConfig(result.data);
+}
+
+function buildAppConfig(parsed: z.output<typeof appConfigSchema>): AppConfig {
   const accessTokenSha256 = parsed.MERCADOPAGO_SHOWCASE_ACCESS_TOKEN_SHA256;
   const publicKey = parsed.MERCADOPAGO_SHOWCASE_PUBLIC_KEY;
   const publicKeySha256 = parsed.MERCADOPAGO_SHOWCASE_PUBLIC_KEY_SHA256;

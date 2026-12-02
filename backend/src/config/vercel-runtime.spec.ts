@@ -51,6 +51,55 @@ describe("Vercel staging runtime profile", () => {
     });
   });
 
+  describe("explicit Sandbox opt-in (SHOWCASE_SANDBOX_PAYMENTS=enabled)", () => {
+    const optIn = { ...base, ...showcasePaymentsEnvironment, VERCEL: "1", SHOWCASE_SANDBOX_PAYMENTS: "enabled" };
+    let warn: jest.SpyInstance;
+    beforeEach(() => { warn = jest.spyOn(console, "warn").mockImplementation(() => undefined); });
+    afterEach(() => warn.mockRestore());
+
+    it("stays closed by default and for any value other than the exact opt-in", () => {
+      for (const value of [undefined, "", "true", "ENABLED", "enabled ", "1"]) {
+        const config = loadAppConfig({ ...optIn, SHOWCASE_SANDBOX_PAYMENTS: value });
+        expect(config).toMatchObject(closedProfile);
+        expect(config.mercadoPago).toBeUndefined();
+      }
+    });
+
+    it("opens pinned Sandbox payments but still forbids resident workers", () => {
+      const config = loadAppConfig({ ...optIn, NODE_ENV: "development", PAYMENT_WORKERS_ENABLED: "true", SHOWCASE_MODE: "false" });
+      expect(config).toMatchObject(closedProfile);
+      expect(config.mercadoPago?.environment).toBe("test");
+      expect(showcaseAllowsNewCardPayments(config.mercadoPago)).toBe(true);
+      expect(warn).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["a missing access token pin", { MERCADOPAGO_SHOWCASE_ACCESS_TOKEN_SHA256: undefined }],
+      ["a missing public key", { MERCADOPAGO_SHOWCASE_PUBLIC_KEY: undefined }],
+      ["a missing public key pin", { MERCADOPAGO_SHOWCASE_PUBLIC_KEY_SHA256: undefined }],
+      ["a mismatched access token pin", { MERCADOPAGO_SHOWCASE_ACCESS_TOKEN_SHA256: "0".repeat(64) }],
+      ["a mismatched public key", { MERCADOPAGO_SHOWCASE_PUBLIC_KEY: "APP_USR-other-public-key" }],
+      ["a missing webhook secret", { MERCADOPAGO_WEBHOOK_SECRET: undefined }],
+      ["an invalid access token", { MERCADOPAGO_ACCESS_TOKEN: "short" }],
+      ["a missing environment", { MERCADOPAGO_ENVIRONMENT: undefined }],
+      ["production", { MERCADOPAGO_ENVIRONMENT: "production" }],
+      ["production with SHOWCASE_MODE=false", { MERCADOPAGO_ENVIRONMENT: "production", SHOWCASE_MODE: "false" }],
+    ])("fails closed without throwing or logging secrets for %s", (_name, override) => {
+      const config = loadAppConfig({ ...optIn, ...override });
+      expect(config).toMatchObject(closedProfile);
+      expect(config.mercadoPago).toBeUndefined();
+      expect(warn).toHaveBeenCalledTimes(1);
+      const logged = String(warn.mock.calls[0]?.[0]);
+      expect(logged).toContain("showcase_sandbox_payments_closed");
+      expect(logged).not.toContain("APP_USR");
+      expect(logged).not.toContain(showcasePaymentsEnvironment.MERCADOPAGO_SHOWCASE_ACCESS_TOKEN_SHA256);
+    });
+
+    it("still validates unrelated settings", () => {
+      expect(() => loadAppConfig({ ...optIn, DATABASE_URL: "invalid" })).toThrow(/DATABASE_URL/);
+    });
+  });
+
   it("leaves Docker and local behaviour unchanged", () => {
     const config = loadAppConfig(base);
     expect(config.mercadoPago).toBeDefined();

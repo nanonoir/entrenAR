@@ -1,7 +1,10 @@
+import { loadAppConfig } from "../../config/app.config";
+import { showcasePaymentsEnvironment } from "../../config/__fixtures__/showcase-payments.fixture";
+import { loadSchedulerRuntime } from "../payments/scheduling/scheduler.config";
 import type { PaymentCircuitService } from "../payments/payment-circuit.service";
 import type { PaymentDispatchService } from "../payments/payment-dispatch.service";
 import type { PaymentStatusService } from "../payments/payment-status.service";
-import { PaymentSchedulingAdmission, type PaymentSchedulingAdmissionDeps } from "../payments/scheduling/payment-scheduling-admission";
+import { PaymentSchedulingAdmission, paymentAdmissionMode, type PaymentSchedulingAdmissionDeps } from "../payments/scheduling/payment-scheduling-admission";
 import type { CheckoutCardPaymentRequest } from "./checkout.schemas";
 import { CheckoutCardPaymentService } from "./checkout-card-payment.service";
 import type { CheckoutCompletionService } from "./checkout-completion.service";
@@ -60,6 +63,22 @@ describe("CheckoutCardPaymentService scheduling admission", () => {
 
     await expect(service.pay(input, undefined)).rejects.toMatchObject({ response: { code: "PAYMENT_METHOD_UNAVAILABLE" } });
     expect(completion.placeCardOrder).not.toHaveBeenCalled();
+  });
+
+  it("rejects with Sandbox opted in on Vercel when no QStash scheduler is configured", async () => {
+    const config = loadAppConfig({
+      ...showcasePaymentsEnvironment, VERCEL: "1", SHOWCASE_SANDBOX_PAYMENTS: "enabled", NODE_ENV: "production",
+    });
+    const mode = paymentAdmissionMode(loadSchedulerRuntime({}), config.paymentWorkersEnabled === true, true);
+    expect(config.mercadoPago).toBeDefined();
+    expect(config.paymentWorkersEnabled).toBe(false);
+    expect(mode).toBe("unavailable");
+
+    const { completion, publish, service, store } = build({ mode });
+    await expect(service.pay(input, undefined)).rejects.toMatchObject({ response: { code: "PAYMENT_METHOD_UNAVAILABLE" } });
+    expect(completion.placeCardOrder).not.toHaveBeenCalled();
+    expect(store.createOrReadForAdmission).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalled();
   });
 
   it("keeps the legacy placement untouched while the scheduler is off", async () => {
