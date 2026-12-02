@@ -36,32 +36,39 @@ describe("DemoAccessGuard", () => {
     AdminCatalogController.prototype.settings,
     AdminSalesController.prototype.list,
     DiscountsController.prototype.shippingDiscounts,
+    // Reads below return projections restricted to synthetic CRM-DEMO data (see demo-read-projections.spec.ts).
+    DiscountsController.prototype.coupons,
+    AdminCustomersController.prototype.list,
+    AdminCustomersController.prototype.get,
+    InventoryController.prototype.history,
+    AdminStatisticsController.prototype.getOverview,
+    AdminStatisticsController.prototype.getSales,
+    AdminStatisticsController.prototype.getProducts,
+    AdminStatisticsController.prototype.getCustomers,
+    AdminStatisticsController.prototype.getCoupons,
   ])("allows a reviewed GET handler and refuses other methods (%p)", (handler) => {
     expect(guard.canActivate(context("GET", handler, demo))).toBe(true);
     expect(() => guard.canActivate(context("POST", handler, demo))).toThrow(ForbiddenException);
   });
 
-  it.each([
-    ["overview", AdminStatisticsController.prototype.getOverview],
-    ["products", AdminStatisticsController.prototype.getProducts],
-  ] as const)("keeps unscoped statistics/%s private to the owner", (_path, handler) => {
-    expect(() => guard.canActivate(context("GET", handler, demo))).toThrow(ForbiddenException);
-    expect(guard.canActivate(context("GET", handler, { role: ROLE.ADMIN, adminAccess: ADMIN_ACCESS.OWNER }))).toBe(true);
+  it("lets the owner reach every reviewed demo read unchanged", () => {
+    const owner = { role: ROLE.ADMIN, adminAccess: ADMIN_ACCESS.OWNER } as const;
+    for (const handler of [AdminStatisticsController.prototype.getOverview, AdminCustomersController.prototype.list, DiscountsController.prototype.coupons]) {
+      expect(guard.canActivate(context("GET", handler, owner))).toBe(true);
+    }
   });
 
   it.each([
     ["POST", AuthController.prototype.changePassword],
-    ["GET", AdminCustomersController.prototype.list],
-    ["GET", AdminCustomersController.prototype.get],
+    ["GET", AdminCustomersController.prototype.export],
+    ["GET", AdminCustomersController.prototype.exportDetail],
+    ["GET", AdminCustomersController.prototype.availability],
     ["GET", AdminAbandonedCartsController.prototype.list],
+    ["GET", AdminAbandonedCartsController.prototype.get],
     ["GET", AdminSuppliersController.prototype.list],
     ["GET", AdminPurchaseOrdersController.prototype.list],
-    ["GET", InventoryController.prototype.history],
     ["GET", AdminSalesController.prototype.riskAlerts],
     ["GET", AdminSalesController.prototype.get],
-    ["GET", AdminStatisticsController.prototype.getSales],
-    ["GET", AdminStatisticsController.prototype.getCustomers],
-    ["GET", DiscountsController.prototype.coupons],
     ["POST", AdminSalesController.prototype.addNote],
     ["PATCH", AdminCustomersController.prototype.updateNotes],
     ["DELETE", AdminCatalogController.prototype.deleteProduct],

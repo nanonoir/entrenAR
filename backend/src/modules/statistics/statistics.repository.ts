@@ -3,6 +3,8 @@ import { Injectable } from "@nestjs/common";
 import { PrismaService } from "../../common/prisma/prisma.service";
 import { Prisma } from "../../generated/prisma/client";
 import { OrderStatus, PaymentStatus, StockMode, type OrderDeliveryType } from "../../generated/prisma/enums";
+import { DEMO_CHECKOUT_SESSION_WHERE, DEMO_CUSTOMER_WHERE, DEMO_ORDER_SQL, DEMO_ORDER_WHERE, DEMO_SCOPE, type DataScope } from "../crm-showcase/demo-scope";
+import { SHOWCASE_NAMESPACE } from "../crm-showcase/scenario";
 import type { StatisticsInterval } from "./statistics.schemas";
 
 const LOW_STOCK_THRESHOLD = 5;
@@ -51,9 +53,9 @@ interface RawProvinceRow { province: unknown; orders: unknown; revenue: unknown;
 export class StatisticsRepository {
   constructor(private readonly prisma: PrismaService) {}
 
-  async getSalesAggregates(startDate: Date, endDate: Date): Promise<SalesAggregates> {
+  async getSalesAggregates(startDate: Date, endDate: Date, scope: DataScope = DEMO_SCOPE.ALL): Promise<SalesAggregates> {
     assertDateRange(startDate, endDate);
-    const qualifyingWhere = qualifyingOrderWhere(startDate, endDate);
+    const qualifyingWhere = qualifyingOrderWhere(startDate, endDate, scope);
     const [totals, paymentMethods, shipping, paymentStatuses] = await Promise.all([
       this.prisma.order.aggregate({ where: qualifyingWhere, _count: { _all: true }, _sum: { total: true } }),
       this.prisma.orderPayment.groupBy({
@@ -70,7 +72,7 @@ export class StatisticsRepository {
       }),
       this.prisma.orderPayment.groupBy({
         by: ["status"],
-        where: { order: { is: { createdAt: dateRange(startDate, endDate) } } },
+        where: { order: { is: { createdAt: dateRange(startDate, endDate), ...orderScope(scope) } } },
         _count: { _all: true },
         orderBy: { status: "asc" },
       }),
@@ -85,7 +87,7 @@ export class StatisticsRepository {
     };
   }
 
-  async getSalesTimeSeries(startDate: Date, endDate: Date, interval: StatisticsInterval): Promise<SalesTimeSeriesPoint[]> {
+  async getSalesTimeSeries(startDate: Date, endDate: Date, interval: StatisticsInterval, scope: DataScope = DEMO_SCOPE.ALL): Promise<SalesTimeSeriesPoint[]> {
     assertDateRange(startDate, endDate);
     const rows = await this.prisma.$queryRaw<RawSalesTimeSeriesRow[]>(Prisma.sql`
       SELECT date_trunc(${interval}, o."createdAt") AS "bucket",
@@ -98,6 +100,7 @@ export class StatisticsRepository {
         AND o."createdAt" <= ${endDate}
         AND o."status" <> ${OrderStatus.CANCELLED}
         AND op."status" = ${PaymentStatus.PAID}
+        AND ${orderScopeSql(scope)}
       GROUP BY 1
       ORDER BY 1 ASC
     `);
@@ -105,11 +108,11 @@ export class StatisticsRepository {
     return rows.map((row) => ({ bucket: toDate(row.bucket), unitsSold: toNumber(row.unitsSold), revenue: toNumber(row.revenue) }));
   }
 
-  async getTopProducts(startDate: Date, endDate: Date, limit: number): Promise<TopProductAggregate[]> {
+  async getTopProducts(startDate: Date, endDate: Date, limit: number, scope: DataScope = DEMO_SCOPE.ALL): Promise<TopProductAggregate[]> {
     assertDateRange(startDate, endDate);
     const groups = await this.prisma.orderItem.groupBy({
       by: ["productId"],
-      where: { order: { is: qualifyingOrderWhere(startDate, endDate) } },
+      where: { order: { is: qualifyingOrderWhere(startDate, endDate, scope) } },
       _sum: { quantity: true, lineSubtotal: true },
       orderBy: { _sum: { quantity: "desc" } },
       take: normalizeLimit(limit),
@@ -163,11 +166,12 @@ export class StatisticsRepository {
     ];
   }
 
-  async getTopCustomers(startDate: Date, endDate: Date, limit: number): Promise<TopCustomerAggregate[]> {
+  async getTopCustomers(startDate: Date, endDate: Date, limit: number, scope: DataScope = DEMO_SCOPE.ALL): Promise<TopCustomerAggregate[]> {
     assertDateRange(startDate, endDate);
+    const demo = scope === DEMO_SCOPE.DEMO;
     const groups = await this.prisma.order.groupBy({
       by: ["customerId"],
-      where: { ...qualifyingOrderWhere(startDate, endDate), customerId: { not: null } },
+      where: { ...qualifyingOrderWhere(startDate, endDate, scope), customerId: demo ? { not: null, startsWith: SHOWCASE_NAMESPACE } : { not: null } },
       _count: { _all: true },
       _sum: { total: true },
       orderBy: { _sum: { total: "desc" } },
@@ -177,8 +181,8 @@ export class StatisticsRepository {
     if (customerIds.length === 0) return [];
 
     const customers = await this.prisma.customer.findMany({
-      where: { id: { in: customerIds } },
-      select: { id: true, fullName: true, email: true, user: { select: { email: true } } },
+      where: demo ? { ...DEMO_CUSTOMER_WHERE, id: { in: customerIds, startsWith: SHOWCASE_NAMESPACE } } : { id: { in: customerIds } },
+      select: { id: true, fullName: true, email: true, ...(demo ? {} : { user: { select: { email: true } } }) },
     });
     const customersById = new Map(customers.map((customer) => [customer.id, customer]));
     return groups.flatMap((group) => {
@@ -195,7 +199,7 @@ export class StatisticsRepository {
     });
   }
 
-  async getTopProvinces(startDate: Date, endDate: Date, limit: number): Promise<TopProvinceAggregate[]> {
+  async getTopProvinces(startDate: Date, endDate: Date, limit: number, scope: DataScope = DEMO_SCOPE.ALL): Promise<TopProvinceAggregate[]> {
     assertDateRange(startDate, endDate);
     const rows = await this.prisma.$queryRaw<RawProvinceRow[]>(Prisma.sql`
       SELECT COALESCE(
@@ -211,6 +215,7 @@ export class StatisticsRepository {
         AND o."createdAt" <= ${endDate}
         AND o."status" <> ${OrderStatus.CANCELLED}
         AND op."status" = ${PaymentStatus.PAID}
+        AND ${orderScopeSql(scope)}
       GROUP BY 1
       ORDER BY "revenue" DESC, "province" ASC
       LIMIT ${normalizeLimit(limit)}
@@ -218,9 +223,9 @@ export class StatisticsRepository {
     return rows.map((row) => ({ province: String(row.province ?? UNSPECIFIED_PROVINCE), orders: toNumber(row.orders), revenue: toNumber(row.revenue) }));
   }
 
-  async getCouponStats(startDate: Date, endDate: Date): Promise<CouponStats> {
+  async getCouponStats(startDate: Date, endDate: Date, scope: DataScope = DEMO_SCOPE.ALL): Promise<CouponStats> {
     assertDateRange(startDate, endDate);
-    const qualifyingWhere = qualifyingOrderWhere(startDate, endDate);
+    const qualifyingWhere = qualifyingOrderWhere(startDate, endDate, scope);
     const [couponGroups, orderGroups] = await Promise.all([
       this.prisma.couponRedemption.groupBy({
         by: ["couponCode"],
@@ -249,11 +254,11 @@ export class StatisticsRepository {
     };
   }
 
-  async getOverviewKpis(startDate: Date, endDate: Date): Promise<OverviewKpis> {
+  async getOverviewKpis(startDate: Date, endDate: Date, scope: DataScope = DEMO_SCOPE.ALL): Promise<OverviewKpis> {
     assertDateRange(startDate, endDate);
     const [sales, checkoutSessions] = await Promise.all([
-      this.prisma.order.aggregate({ where: qualifyingOrderWhere(startDate, endDate), _count: { _all: true }, _sum: { total: true } }),
-      this.prisma.checkoutSession.count({ where: { createdAt: dateRange(startDate, endDate) } }),
+      this.prisma.order.aggregate({ where: qualifyingOrderWhere(startDate, endDate, scope), _count: { _all: true }, _sum: { total: true } }),
+      this.prisma.checkoutSession.count({ where: { createdAt: dateRange(startDate, endDate), ...(scope === DEMO_SCOPE.DEMO ? DEMO_CHECKOUT_SESSION_WHERE : {}) } }),
     ]);
     return { paidOrders: sales._count?._all ?? 0, grossRevenue: toNumber(sales._sum?.total), checkoutSessions };
   }
@@ -264,12 +269,21 @@ function aggregateStock(variants: readonly { quantity: number | null; stockMode:
   return variants.reduce((total, variant) => total + (variant.quantity ?? 0), 0);
 }
 
-export function qualifyingOrderWhere(startDate: Date, endDate: Date): Prisma.OrderWhereInput {
+export function qualifyingOrderWhere(startDate: Date, endDate: Date, scope: DataScope = DEMO_SCOPE.ALL): Prisma.OrderWhereInput {
   return {
     createdAt: dateRange(startDate, endDate),
     payment: { is: { status: PaymentStatus.PAID } },
     status: { not: OrderStatus.CANCELLED },
+    ...orderScope(scope),
   };
+}
+
+function orderScope(scope: DataScope): Prisma.OrderWhereInput {
+  return scope === DEMO_SCOPE.DEMO ? DEMO_ORDER_WHERE : {};
+}
+
+function orderScopeSql(scope: DataScope): Prisma.Sql {
+  return scope === DEMO_SCOPE.DEMO ? DEMO_ORDER_SQL : Prisma.sql`TRUE`;
 }
 
 function dateRange(startDate: Date, endDate: Date) {

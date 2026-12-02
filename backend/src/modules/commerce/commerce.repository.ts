@@ -21,6 +21,7 @@ import {
 } from "../../generated/prisma/enums";
 import { PrismaService } from "../../common/prisma/prisma.service";
 import { MutationGate } from "../../common/prisma/mutation-gate";
+import { DEMO_COUPON_WHERE } from "../crm-showcase/demo-scope";
 import {
   couponSelect,
   paymentMethodSelect,
@@ -406,6 +407,15 @@ export class CommerceRepository {
       orderBy: [{ createdAt: "asc" }, { id: "asc" }],
       select: couponSelect,
       where: { deletedAt: null },
+    });
+  }
+
+  /** Demo read: synthetic CRM-DEMO coupons only. */
+  async demoCoupons(): Promise<CouponRecord[]> {
+    return this.prisma.coupon.findMany({
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      select: couponSelect,
+      where: { ...DEMO_COUPON_WHERE, deletedAt: null },
     });
   }
 

@@ -48,6 +48,16 @@ export class DiscountService {
     return records.map(toCouponProjection);
   }
 
+  /** Demo projection: synthetic coupons only, without the administrators who touched them. */
+  async listDemoCoupons(): Promise<CouponProjection[]> {
+    const records = await this.commerceRepository.demoCoupons();
+
+    return records.map((record) => {
+      const coupon = toCouponProjection(record);
+      return { ...coupon, history: coupon.history.map((entry) => ({ ...entry, userName: "System" })) };
+    });
+  }
+
   async getCoupons(): Promise<CouponProjection[]> {
     return this.listCoupons();
   }

@@ -9,6 +9,7 @@ import {
   StockMode,
 } from "../../generated/prisma/enums";
 import type { Prisma } from "../../generated/prisma/client";
+import { DEMO_INVENTORY_HISTORY_WHERE, DEMO_SCOPE, type DataScope } from "../crm-showcase/demo-scope";
 import { INVENTORY_ORIGIN } from "./inventory.constants";
 import type { InventoryState } from "./inventory.mapper";
 
@@ -500,10 +501,12 @@ export class InventoryRepository {
     variantId: string | undefined,
     skip: number,
     take: number,
+    scope: DataScope = DEMO_SCOPE.ALL,
   ): Promise<InventoryHistoryPageResult> {
-    const where = {
+    const where: Prisma.InventoryHistoryWhereInput = {
       ...(productId ? { productId } : {}),
       ...(variantId ? { variantId } : {}),
+      ...(scope === DEMO_SCOPE.DEMO ? DEMO_INVENTORY_HISTORY_WHERE : {}),
     };
     const [items, total] = await this.prisma.$transaction([
       this.prisma.inventoryHistory.findMany({

@@ -13,7 +13,7 @@ import {
 import type { Request } from "express";
 
 import type { AccessTokenPayload } from "../../../common/auth/jwt-authentication.guard";
-import { DemoRead } from "../../../common/auth/demo-access";
+import { ADMIN_ACCESS, DemoRead } from "../../../common/auth/demo-access";
 import { ApiErrorResponseDto } from "../../../common/errors/api-error-response.dto";
 import { ROLE } from "../../../common/guards/roles.guard";
 import { ZodValidationPipe } from "../../../common/pipes/zod-validation.pipe";
@@ -45,10 +45,11 @@ export class DiscountsController {
   constructor(private readonly discountService: DiscountService) {}
 
   @Get("coupons")
+  @DemoRead()
   @ApiOperation({ summary: "List active coupon configuration" })
   @ApiOkResponse({ description: "Active coupons with relational configuration history.", type: [CouponDto] })
-  async coupons() {
-    return this.discountService.listCoupons();
+  async coupons(@Req() request: RequestWithAuthenticatedUser) {
+    return request.user.adminAccess === ADMIN_ACCESS.OWNER ? this.discountService.listCoupons() : this.discountService.listDemoCoupons();
   }
 
   @Post("coupons")
