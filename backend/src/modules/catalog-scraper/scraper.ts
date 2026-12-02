@@ -155,14 +155,14 @@ function asRecordArray(value: string | undefined, url: string): Array<Record<str
 }
 
 function extractSdkProductObject(script: string, url: string): SdkProductData {
-  const marker = script.indexOf("product: {");
-  if (marker < 0) throw new SystemicSourceSchemaError(url, "The NubeSDK initialState product object was not found.");
-  const start = script.indexOf("{", marker);
+  const markerMatch = /["']?\bproduct["']?\s*:\s*\{/.exec(script);
+  if (!markerMatch) throw new SystemicSourceSchemaError(url, "The NubeSDK initialState product object was not found.");
+  const start = markerMatch.index + markerMatch[0].length - 1;
   const objectText = takeBalanced(script, start, "{", "}");
   if (!objectText) throw new SystemicSourceSchemaError(url, "The NubeSDK product object is incomplete.");
   const brandValue = readJsField(objectText, "brand");
-  const variantsMarker = objectText.indexOf("variants:");
-  const arrayStart = variantsMarker < 0 ? -1 : objectText.indexOf("[", variantsMarker);
+  const variantsMarker = /["']?\bvariants["']?\s*:/.exec(objectText);
+  const arrayStart = variantsMarker ? objectText.indexOf("[", variantsMarker.index) : -1;
   const variantsArray = arrayStart < 0 ? undefined : takeBalanced(objectText, arrayStart, "[", "]");
   if (!variantsArray) throw new SystemicSourceSchemaError(url, "The NubeSDK product variants were not found.");
   const variantBlocks = splitTopLevelObjects(variantsArray.slice(1, -1));
@@ -196,7 +196,7 @@ function optionalNumber(value: unknown, convert: (value: number) => number, key:
 }
 
 function readJsField(objectText: string, key: string): unknown {
-  const match = new RegExp(`(?:^|[,{]\\s*)${key}\\s*:\\s*("(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|-?\\d+(?:\\.\\d+)?|true|false|null)`).exec(objectText);
+  const match = new RegExp(`(?:^|[,{]\\s*)["']?${key}["']?\\s*:\\s*("(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|-?\\d+(?:\\.\\d+)?|true|false|null)`).exec(objectText);
   if (!match) return undefined;
   const literal = match[1]!;
   if (literal.startsWith('"')) return JSON.parse(literal) as string;
