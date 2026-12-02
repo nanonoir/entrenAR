@@ -30,6 +30,7 @@
     "catalog:benchmark": "node dist/src/modules/catalog-scraper/production-benchmark.js",
     "test:unit": "jest --config ./jest.config.js --runInBand",
     "test:integration": "jest --config ./jest.integration.config.js --runInBand",
+    "test:catalog-extract": "jest --config ./jest.catalog-extract.config.mjs --runInBand",
     "test:crm-showcase": "jest --config ./jest.crm-showcase.config.js --runInBand",
     "test:e2e": "jest --config ./test/jest-e2e.json --runInBand"
   },
