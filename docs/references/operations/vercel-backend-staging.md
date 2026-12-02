@@ -30,7 +30,13 @@ Ordinary local and Docker builds do not set the marker. For a local showcase wit
 
 ## Environment variables
 
-Set per environment in the Vercel project (never commit): `DATABASE_URL` (pooled Neon runtime URL; never `DIRECT_DATABASE_URL`), `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `ADMIN_GATE_SIGNING_SECRET`, `CORS_ORIGINS`/`FRONTEND_URL`, plus the demo CRM identity variables listed in `backend/.env.example`. Mercado Pago secrets belong only in the Production environment of the staging/production project, and only with the Sandbox opt-in above. Never give Preview environments database or payment credentials. Release migrations run outside Vercel (see README "Migraciones de release").
+Set `DATABASE_URL` in Vercel to the **Neon pooler URL for `entrenar_runtime`**, never the database owner URL or `DIRECT_DATABASE_URL`. Keep the owner’s direct connection outside Vercel, for migrations and operator-run release commands (including baseline capture). Use separate credentials for each environment.
+
+1. Apply the release migrations as the migration owner (see README “Migraciones de release”). Connect directly as that same owner and run `psql -f backend/prisma/ops/runtime-role.sql` from the repository root, using the operator’s private connection configuration. Create the role with this SQL rather than the Neon UI, which can attach elevated role memberships. If the script reports existing grants, ownership or memberships that violate the policy, resolve them before continuing.
+2. In a private `psql` session, set the runtime password with `\password entrenar_runtime`. Use it to configure the pooled runtime URL in Vercel. Keep the password out of source and command history.
+3. Run `psql -f backend/prisma/ops/verify-runtime-role.sql` on the target database. It fails if the runtime can write to either seal table, owns tables, or has elevated role attributes or memberships. Rerun provisioning and verification after migrations, before deploying. New ordinary tables inherit runtime DML grants from the migration owner; any new restricted table needs an explicit exception before it goes live. The runtime does not access `_prisma_migrations`; only the release process needs it.
+
+Also set `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `ADMIN_GATE_SIGNING_SECRET`, `CORS_ORIGINS`/`FRONTEND_URL`, and the demo CRM identity variables listed in `backend/.env.example`. Mercado Pago secrets belong only in the Production environment of the staging/production project, and only with the Sandbox opt-in above. Never give Preview environments database or payment credentials.
 
 ## Verification
 
