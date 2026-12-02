@@ -3,6 +3,7 @@ import { parseQStashConfig, type QStashConfig } from "./qstash.config";
 export const SCHEDULER_ENV = {
   CRON_SECRET: "CRON_SECRET",
   ENABLED: "PAYMENT_SCHEDULER_ENABLED",
+  FALLBACK_ENABLED: "PAYMENT_FALLBACK_CRON_ENABLED",
   SHOWCASE_RESET_ENABLED: "SHOWCASE_RESET_CRON_ENABLED",
 } as const;
 
@@ -15,6 +16,8 @@ export interface SchedulerRuntime {
   cronSecret: string | null;
   /** True only with an explicit SHOWCASE_RESET_CRON_ENABLED=true. Independent from the payment scheduler gate. */
   showcaseReset: boolean;
+  /** True only with an explicit PAYMENT_FALLBACK_CRON_ENABLED=true: bounded daily inbox + financial sweep. Independent gate. */
+  paymentFallback: boolean;
 }
 
 /**
@@ -25,9 +28,10 @@ export interface SchedulerRuntime {
 export function loadSchedulerRuntime(env: Readonly<Record<string, string | undefined>>): SchedulerRuntime {
   const paymentsEnabled = env[SCHEDULER_ENV.ENABLED]?.trim() === "true";
   const showcaseReset = env[SCHEDULER_ENV.SHOWCASE_RESET_ENABLED]?.trim() === "true";
+  const paymentFallback = env[SCHEDULER_ENV.FALLBACK_ENABLED]?.trim() === "true";
   const secret = env[SCHEDULER_ENV.CRON_SECRET]?.trim();
-  const cronSecret = (paymentsEnabled || showcaseReset) && secret && secret.length >= SCHEDULER_CRON_SECRET_MIN_LENGTH ? secret : null;
-  if (!paymentsEnabled) return { cronSecret, qstash: null, showcaseReset };
+  const cronSecret = (paymentsEnabled || showcaseReset || paymentFallback) && secret && secret.length >= SCHEDULER_CRON_SECRET_MIN_LENGTH ? secret : null;
+  if (!paymentsEnabled) return { cronSecret, paymentFallback, qstash: null, showcaseReset };
   const parsed = parseQStashConfig(env);
-  return { cronSecret, qstash: parsed.ok ? parsed.config : null, showcaseReset };
+  return { cronSecret, paymentFallback, qstash: parsed.ok ? parsed.config : null, showcaseReset };
 }

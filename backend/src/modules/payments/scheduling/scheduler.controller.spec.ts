@@ -9,6 +9,7 @@ import { PrismaModule } from "../../../common/prisma/prisma.module";
 import { PrismaService } from "../../../common/prisma/prisma.service";
 import { loadAppConfig } from "../../../config/app.config";
 import { PaymentsModule } from "../payments.module";
+import { emptyFallbackDomainResult, PAYMENT_CRON_WORK_BUDGET_MS } from "./payment-cron-fallback.service";
 import { QSTASH_MAX_BODY_BYTES } from "./qstash.verifier";
 import { ScheduledWorkRepository } from "./scheduled-work.repository";
 import type { ScheduledWorkRunner } from "./scheduled-work.runner";
@@ -38,28 +39,39 @@ const RESET_REPORT = {
   operationalDate: "2042-01-01",
 };
 
-function build(options: { runtime?: Partial<SchedulerRuntime>; handlers?: ScheduledWorkHandlers; deliver?: unknown; recover?: unknown; reset?: unknown } = {}) {
+const DOMAIN_OK = { ...emptyFallbackDomainResult(), processed: 1 };
+const FALLBACK_RESULT = { financial: { ...DOMAIN_OK, needsContinuation: true }, inbox: DOMAIN_OK };
+
+function build(options: { runtime?: Partial<SchedulerRuntime>; handlers?: ScheduledWorkHandlers; deliver?: unknown; recover?: unknown; reset?: unknown; fallback?: unknown } = {}) {
   const runtime = loadSchedulerRuntime(QSTASH_ENV);
   const runner = {
     deliver: jest.fn().mockResolvedValue(options.deliver ?? { ack: true, status: "completed" }),
     recover: jest.fn().mockImplementation(() => Promise.resolve(options.recover ?? SUMMARY)),
   };
   const resetRunner = { runForCron: jest.fn().mockResolvedValue(options.reset ?? { exitCode: 0, report: RESET_REPORT }) };
+  const fallbackRunner = { run: jest.fn().mockResolvedValue(options.fallback ?? FALLBACK_RESULT) };
   const handlers = options.handlers ?? { expire: { handle: jest.fn() } };
-  const controller = new SchedulerController(runner as unknown as ScheduledWorkRunner, { ...runtime, ...options.runtime }, handlers, resetRunner);
-  return { controller, resetRunner, runner };
+  const controller = new SchedulerController(runner as unknown as ScheduledWorkRunner, { ...runtime, ...options.runtime }, handlers, resetRunner, fallbackRunner);
+  return { controller, fallbackRunner, resetRunner, runner };
 }
 
 describe("loadSchedulerRuntime", () => {
   it("is disabled by default and unless explicitly true", () => {
-    expect(loadSchedulerRuntime({})).toEqual({ cronSecret: null, qstash: null, showcaseReset: false });
-    expect(loadSchedulerRuntime({ ...QSTASH_ENV, PAYMENT_SCHEDULER_ENABLED: "yes" })).toEqual({ cronSecret: null, qstash: null, showcaseReset: false });
+    expect(loadSchedulerRuntime({})).toEqual({ cronSecret: null, paymentFallback: false, qstash: null, showcaseReset: false });
+    expect(loadSchedulerRuntime({ ...QSTASH_ENV, PAYMENT_SCHEDULER_ENABLED: "yes" })).toEqual({ cronSecret: null, paymentFallback: false, qstash: null, showcaseReset: false });
     expect(loadSchedulerRuntime({ ...QSTASH_ENV, SHOWCASE_RESET_CRON_ENABLED: "1" }).showcaseReset).toBe(false);
+    expect(loadSchedulerRuntime({ ...QSTASH_ENV, PAYMENT_FALLBACK_CRON_ENABLED: "1" }).paymentFallback).toBe(false);
+  });
+
+  it("gates the payment fallback independently", () => {
+    expect(loadSchedulerRuntime({ CRON_SECRET: SECRET, PAYMENT_FALLBACK_CRON_ENABLED: "true" }))
+      .toEqual({ cronSecret: SECRET, paymentFallback: true, qstash: null, showcaseReset: false });
+    expect(loadSchedulerRuntime({ ...QSTASH_ENV }).paymentFallback).toBe(false);
   });
 
   it("gates the reset independently from the payment scheduler", () => {
     const resetOnly = loadSchedulerRuntime({ CRON_SECRET: SECRET, SHOWCASE_RESET_CRON_ENABLED: "true" });
-    expect(resetOnly).toEqual({ cronSecret: SECRET, qstash: null, showcaseReset: true });
+    expect(resetOnly).toEqual({ cronSecret: SECRET, paymentFallback: false, qstash: null, showcaseReset: true });
     expect(loadSchedulerRuntime({ SHOWCASE_RESET_CRON_ENABLED: "true" })).toMatchObject({ cronSecret: null, showcaseReset: true });
     expect(loadSchedulerRuntime({ ...QSTASH_ENV, SHOWCASE_RESET_CRON_ENABLED: "" }).showcaseReset).toBe(false);
   });
@@ -137,6 +149,91 @@ describe("SchedulerController.cron", () => {
     expect(resetRunner.runForCron).toHaveBeenCalledTimes(1);
     expect(resetRunner.runForCron).toHaveBeenCalledWith(expect.any(Date));
     expect(runner.recover).not.toHaveBeenCalled();
+  });
+
+  it("never runs the fallback while its gate is off", async () => {
+    const { controller, fallbackRunner } = build();
+    expect(await controller.cron(`Bearer ${SECRET}`)).not.toHaveProperty("fallback");
+    expect(fallbackRunner.run).not.toHaveBeenCalled();
+  });
+
+  it("runs the fallback with an empty registry, reporting safe backlog counts", async () => {
+    const { controller, fallbackRunner, runner } = build({ handlers: {}, runtime: { paymentFallback: true, qstash: null } });
+    await expect(controller.cron(`Bearer ${SECRET}`)).resolves.toEqual({ fallback: FALLBACK_RESULT, ok: true, status: "no_handlers" });
+    expect(fallbackRunner.run).toHaveBeenCalledTimes(1);
+    expect(runner.recover).not.toHaveBeenCalled();
+  });
+
+  it("runs reset first and passes fallback the original deadline after reset and recovery delays", async () => {
+    jest.useFakeTimers();
+    try {
+      const { controller, fallbackRunner, resetRunner, runner } = build({ runtime: { paymentFallback: true, showcaseReset: true } });
+      const start = performance.now();
+      resetRunner.runForCron.mockImplementationOnce(async () => {
+        await new Promise<void>((resolve) => setTimeout(resolve, 12_000));
+        return { report: RESET_REPORT };
+      });
+      runner.recover.mockImplementationOnce(async () => {
+        await new Promise<void>((resolve) => setTimeout(resolve, 20_000));
+        return SUMMARY;
+      });
+
+      const result = controller.cron(`Bearer ${SECRET}`);
+      expect(resetRunner.runForCron).toHaveBeenCalledTimes(1);
+      expect(runner.recover).not.toHaveBeenCalled();
+      expect(fallbackRunner.run).not.toHaveBeenCalled();
+      await jest.runAllTimersAsync();
+      await expect(result).resolves.toMatchObject({ reset: RESET_RESULT, status: "recovered" });
+      expect(performance.now() - start).toBe(32_000);
+      expect(fallbackRunner.run).toHaveBeenCalledWith(start + PAYMENT_CRON_WORK_BUDGET_MS);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("warns with fallback counts when rows remain unresolved or scheduled to retry", async () => {
+    const warn = jest.spyOn(Logger.prototype, "warn").mockImplementation(() => undefined);
+    try {
+      const fallback = {
+        financial: { ...DOMAIN_OK, failures: 1, needsContinuation: true, unresolved: 1 },
+        inbox: { ...DOMAIN_OK, needsContinuation: true, retries: 1 },
+      };
+      const { controller } = build({ fallback, runtime: { paymentFallback: true } });
+      await expect(controller.cron(`Bearer ${SECRET}`)).resolves.toMatchObject({ fallback, ok: true });
+      expect(warn).toHaveBeenCalledWith(JSON.stringify({ event: "payment_cron_fallback_finished", ...fallback }));
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("authenticates before the fallback", async () => {
+    const { controller, fallbackRunner } = build({ runtime: { paymentFallback: true } });
+    await expect(controller.cron("Bearer nope")).rejects.toBeInstanceOf(UnauthorizedException);
+    expect(fallbackRunner.run).not.toHaveBeenCalled();
+  });
+
+  it("isolates fallback failures from recovery and reset", async () => {
+    const error = jest.spyOn(Logger.prototype, "error").mockImplementation(() => undefined);
+    try {
+      const partial = { ...FALLBACK_RESULT, inbox: { ...DOMAIN_OK, failed: true, processed: 0 } };
+      const failed = build({ fallback: partial, runtime: { paymentFallback: true, showcaseReset: true } });
+      await expect(failed.controller.cron(`Bearer ${SECRET}`)).rejects.toBeInstanceOf(ServiceUnavailableException);
+      expect(failed.runner.recover).toHaveBeenCalledTimes(1);
+      expect(failed.resetRunner.runForCron).toHaveBeenCalledTimes(1);
+
+      const thrown = build({ runtime: { paymentFallback: true, showcaseReset: true } });
+      thrown.fallbackRunner.run.mockRejectedValueOnce(new Error("visitor@example.test"));
+      await expect(thrown.controller.cron(`Bearer ${SECRET}`)).rejects.toBeInstanceOf(ServiceUnavailableException);
+      expect(thrown.resetRunner.runForCron).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(error.mock.calls)).not.toContain("visitor@example.test");
+
+      const recoveryDown = build({ runtime: { paymentFallback: true } });
+      recoveryDown.runner.recover.mockRejectedValueOnce(new Error("db down"));
+      await expect(recoveryDown.controller.cron(`Bearer ${SECRET}`)).rejects.toBeInstanceOf(ServiceUnavailableException);
+      expect(recoveryDown.fallbackRunner.run).toHaveBeenCalledTimes(1);
+    } finally {
+      error.mockRestore();
+    }
   });
 
   it("authenticates before the reset", async () => {

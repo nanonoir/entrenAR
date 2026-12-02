@@ -21,6 +21,21 @@ function harness() {
 }
 
 describe("PaymentReconciliationService", () => {
+  it("returns a deferred financial claim under its fence without rescheduling or reading the provider", async () => {
+    const { port, prisma, service } = harness();
+    prisma.$queryRaw.mockResolvedValue([{ id: "attempt-1", providerOrderId: "ORD1", reconcileFence: 3 }]);
+    const claim = jest.spyOn(service, "claimDue");
+    await expect(service.reconcileFinancialDueOne(() => {
+      expect(claim).toHaveBeenCalledWith("financial", 1);
+      return false;
+    })).resolves.toBe("deferred");
+    expect(port.getOrder).not.toHaveBeenCalled();
+    expect(prisma.paymentAttempt.updateMany).toHaveBeenCalledWith({
+      data: { reconcileLeaseUntil: null },
+      where: { id: "attempt-1", reconcileFence: 3 },
+    });
+  });
+
   it("never releases stock when a search finds nothing for an UNKNOWN attempt", async () => {
     const { port, prisma, reducer, service } = harness();
     prisma.paymentAttempt.findUnique

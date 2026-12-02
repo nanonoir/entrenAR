@@ -19,6 +19,7 @@ import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { Public } from "../../../common/auth/public.decorator";
 import { ERROR_CODE } from "../../../common/errors/api-error.response";
 import { SHOWCASE_RESET_FAILURE_CATEGORY, SHOWCASE_RESET_OUTCOME, ShowcaseResetReport, type ShowcaseResetReportOutput } from "../../showcase-reset/showcase-reset.report";
+import { PAYMENT_CRON_WORK_BUDGET_MS, emptyFallbackDomainResult, type PaymentCronFallbackResult, type PaymentCronFallbackRunner } from "./payment-cron-fallback.service";
 import type { SchedulerRuntime } from "./scheduler.config";
 import {
   SCHEDULER_CONTROLLER_PATH,
@@ -32,6 +33,7 @@ export const SCHEDULER_RUNTIME = Symbol("SCHEDULER_RUNTIME");
 export const SCHEDULED_WORK_HANDLERS = Symbol("SCHEDULED_WORK_HANDLERS");
 
 export const SHOWCASE_RESET_RUNNER = Symbol("SHOWCASE_RESET_RUNNER");
+export const PAYMENT_FALLBACK_RUNNER = Symbol("PAYMENT_FALLBACK_RUNNER");
 
 export type ScheduledWorkHandlers = Partial<Record<ScheduledInvocationKind, ScheduledWorkHandler>>;
 
@@ -49,6 +51,7 @@ export interface CronResetResult {
 
 export interface CronResponse {
   ok: true;
+  fallback?: PaymentCronFallbackResult;
   reset?: CronResetResult;
   status: string;
   summary?: RecoverySummary;
@@ -76,6 +79,7 @@ export class SchedulerController {
     @Inject(SCHEDULER_RUNTIME) private readonly runtime: SchedulerRuntime,
     @Inject(SCHEDULED_WORK_HANDLERS) private readonly handlers: ScheduledWorkHandlers,
     @Inject(SHOWCASE_RESET_RUNNER) private readonly resetRunner: ShowcaseResetRunner,
+    @Inject(PAYMENT_FALLBACK_RUNNER) private readonly fallbackRunner: PaymentCronFallbackRunner,
   ) {}
 
   @Post(SCHEDULER_QSTASH_ROUTE)
@@ -105,6 +109,7 @@ export class SchedulerController {
    */
   @Get(SCHEDULER_CRON_ROUTE)
   async cron(@Headers("authorization") authorization: unknown): Promise<CronResponse> {
+    const stopAt = performance.now() + PAYMENT_CRON_WORK_BUDGET_MS;
     const secret = this.runtime.cronSecret;
     if (!secret) throw this.notFound();
     if (typeof authorization !== "string" || !timingSafeEqual(digest(authorization), digest(`Bearer ${secret}`))) {
@@ -112,12 +117,15 @@ export class SchedulerController {
     }
 
     const invokedAt = new Date();
-    const recovery = await this.runRecovery();
+    // Give reset first use of the invocation; payment delays must not consume its slot.
     const reset = this.runtime.showcaseReset ? await this.runReset(invokedAt) : undefined;
-    if (recovery.failed || reset?.failed) throw this.unavailable();
+    const recovery = await this.runRecovery();
+    const fallback = this.runtime.paymentFallback ? await this.runFallback(stopAt) : undefined;
+    if (recovery.failed || reset?.failed || fallback?.failed) throw this.unavailable();
     return {
       ok: true,
       status: recovery.status,
+      ...(fallback ? { fallback: fallback.result } : {}),
       ...(recovery.summary ? { summary: recovery.summary } : {}),
       ...(reset ? { reset: reset.result } : {}),
     };
@@ -138,6 +146,22 @@ export class SchedulerController {
     } finally {
       this.recovery = null;
     }
+  }
+
+  private async runFallback(stopAt: number): Promise<{ result: PaymentCronFallbackResult; failed?: true }> {
+    let result: PaymentCronFallbackResult;
+    try {
+      result = await this.fallbackRunner.run(stopAt);
+    } catch {
+      const failed = { ...emptyFallbackDomainResult(), failed: true, needsContinuation: true };
+      result = { financial: failed, inbox: failed };
+    }
+    const failed = result.inbox.failed || result.financial.failed;
+    const entry = JSON.stringify({ event: "payment_cron_fallback_finished", ...result });
+    if (failed) this.logger.error(entry);
+    else if (result.inbox.needsContinuation || result.financial.needsContinuation) this.logger.warn(entry);
+    else this.logger.log(entry);
+    return { result, ...(failed ? { failed: true as const } : {}) };
   }
 
   private async runReset(invokedAt: Date): Promise<{ result: CronResetResult; failed?: true }> {

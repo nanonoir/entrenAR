@@ -102,6 +102,7 @@ export class MercadoPagoHttpOrdersAdapter implements MercadoPagoOrdersPort {
     if (options.deviceId !== undefined) headers["X-meli-session-id"] = options.deviceId;
 
     let response: Response;
+    let payload: unknown;
     try {
       response = await this.fetchFunction(`${MERCADOPAGO_API_ORIGIN}${path}`, {
         body: options.body === undefined ? undefined : JSON.stringify(options.body),
@@ -110,6 +111,8 @@ export class MercadoPagoHttpOrdersAdapter implements MercadoPagoOrdersPort {
         redirect: "error",
         signal: controller.signal,
       });
+      payload = await readJson(response);
+      controller.signal.throwIfAborted();
     } catch (error) {
       const timedOut = controller.signal.aborted;
       throw new MercadoPagoOrdersError(
@@ -119,8 +122,6 @@ export class MercadoPagoHttpOrdersAdapter implements MercadoPagoOrdersPort {
     } finally {
       clearTimeout(timer);
     }
-
-    const payload = await readJson(response);
 
     if (!response.ok) {
       // Failed card payments answer 4xx with the full order (status "failed") in `data`: that is an outcome, not an HTTP error.

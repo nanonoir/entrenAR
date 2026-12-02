@@ -70,7 +70,7 @@ export class PaymentNotificationProcessorService {
   }
 
   async processById(notificationId: string): Promise<NotificationOutcome> {
-    const [claimed] = await this.claim(1, notificationId);
+    const [claimed] = await this.claim(1, { notificationId });
     return claimed ? this.process(claimed) : "skipped";
   }
 
@@ -82,12 +82,29 @@ export class PaymentNotificationProcessorService {
     return outcomes;
   }
 
-  private async claim(limit: number, notificationId?: string): Promise<ClaimedNotification[]> {
+  /** Daily cron claims one row just in time and rechecks its margin before processing. */
+  async processDueOne(canProcess: () => boolean, leaseSeconds: number): Promise<NotificationOutcome | "deferred" | null> {
+    const [row] = await this.claim(1, { leaseSeconds });
+    if (!row) return null;
+    if (canProcess()) return this.process(row);
+
+    // No attempt was made. Return it to the due queue without spending its retry budget.
+    await this.prisma.paymentNotification.updateMany({
+      data: { leaseUntil: null, processAttempts: { decrement: 1 }, status: PaymentNotificationStatus.PENDING },
+      where: { id: row.id, leaseFence: row.leaseFence, status: PaymentNotificationStatus.PROCESSING },
+    });
+    return "deferred";
+  }
+
+  private async claim(
+    limit: number,
+    { notificationId, leaseSeconds = NOTIFICATION_LEASE_SECONDS }: { notificationId?: string; leaseSeconds?: number } = {},
+  ): Promise<ClaimedNotification[]> {
     const idFilter = notificationId ? Prisma.sql`AND "id" = ${notificationId}` : Prisma.empty;
     return this.prisma.$queryRaw<ClaimedNotification[]>(Prisma.sql`
       UPDATE "PaymentNotification"
       SET "status" = 'PROCESSING'::"PaymentNotificationStatus",
-          "leaseUntil" = (clock_timestamp() AT TIME ZONE 'UTC') + make_interval(secs => ${NOTIFICATION_LEASE_SECONDS}),
+          "leaseUntil" = (clock_timestamp() AT TIME ZONE 'UTC') + make_interval(secs => ${leaseSeconds}),
           "leaseFence" = "leaseFence" + 1,
           "processAttempts" = "processAttempts" + 1,
           "updatedAt" = (clock_timestamp() AT TIME ZONE 'UTC')

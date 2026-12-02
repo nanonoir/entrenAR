@@ -169,6 +169,19 @@ describe("MercadoPagoHttpOrdersAdapter", () => {
       expect(error.message).not.toContain(CARD_TOKEN);
     });
 
+    it("keeps the timeout active while reading the body after the headers arrive", async () => {
+      jest.useFakeTimers();
+      const fetchMock = jest.fn(async (_url: string, init: RequestInit) => ({
+        json: () => new Promise((_resolve, reject) => {
+          init.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+        }),
+      }) as Response);
+      const pending = catchError(createAdapter(fetchMock).getOrder("ORD1"));
+
+      await jest.advanceTimersByTimeAsync(MERCADOPAGO_REQUEST_TIMEOUT_MS);
+      await expect(pending).resolves.toMatchObject({ category: "transient", providerCode: "timeout" });
+    });
+
     it("reports network failures as transient and uncertain without leaking the request", async () => {
       const fetchMock = jest.fn().mockRejectedValue(new Error(`socket hang up ${CARD_TOKEN}`));
       const error = await catchError(createAdapter(fetchMock).createOrder(createRequest, "key"));

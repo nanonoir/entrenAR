@@ -138,6 +138,19 @@ export class PaymentReconciliationService {
     return mapWithLimit(claimed, RECONCILE_HTTP_CONCURRENCY, (claim) => this.reconcileClaimed(claim));
   }
 
+  /** Daily cron claims one financial attempt just in time and preserves its due date if it cannot proceed. */
+  async reconcileFinancialDueOne(canProcess: () => boolean): Promise<ReconcileOutcome | "deferred" | null> {
+    const [claim] = await this.claimDue("financial", 1);
+    if (!claim) return null;
+    if (canProcess()) return this.reconcileClaimed(claim);
+
+    await this.prisma.paymentAttempt.updateMany({
+      data: { reconcileLeaseUntil: null },
+      where: { id: claim.id, reconcileFence: claim.reconcileFence },
+    });
+    return "deferred";
+  }
+
   async reconcileClaimed(claim: ClaimedAttempt): Promise<ReconcileOutcome> {
     let outcome: ReconcileOutcome = "failed";
     let retryAfterMs = 0;

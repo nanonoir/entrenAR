@@ -22,7 +22,8 @@ import { PaymentExpiryHandler, PaymentReconcileHandler } from "./scheduling/paym
 import { ScheduledWorkRepository } from "./scheduling/scheduled-work.repository";
 import { ScheduledWorkRunner } from "./scheduling/scheduled-work.runner";
 import { loadSchedulerRuntime, type SchedulerRuntime } from "./scheduling/scheduler.config";
-import { SCHEDULED_WORK_HANDLERS, SCHEDULER_RUNTIME, SHOWCASE_RESET_RUNNER, SchedulerController, type ScheduledWorkHandlers } from "./scheduling/scheduler.controller";
+import { PaymentCronFallbackService } from "./scheduling/payment-cron-fallback.service";
+import { PAYMENT_FALLBACK_RUNNER, SCHEDULED_WORK_HANDLERS, SCHEDULER_RUNTIME, SHOWCASE_RESET_RUNNER, SchedulerController, type ScheduledWorkHandlers } from "./scheduling/scheduler.controller";
 import { ShowcaseResetModule } from "../showcase-reset/showcase-reset.module";
 import { ShowcaseResetService } from "../showcase-reset/showcase-reset.service";
 
@@ -66,6 +67,9 @@ import { ShowcaseResetService } from "../showcase-reset/showcase-reset.service";
     },
     // The daily cron reaches the reset only through this port; it runs solely behind SHOWCASE_RESET_CRON_ENABLED.
     { provide: SHOWCASE_RESET_RUNNER, useExisting: ShowcaseResetService },
+    // Bounded daily inbox + financial sweep; reached only behind PAYMENT_FALLBACK_CRON_ENABLED.
+    PaymentCronFallbackService,
+    { provide: PAYMENT_FALLBACK_RUNNER, useExisting: PaymentCronFallbackService },
     {
       inject: [ScheduledWorkRepository, SCHEDULER_RUNTIME, SCHEDULED_WORK_HANDLERS],
       provide: ScheduledWorkRunner,
