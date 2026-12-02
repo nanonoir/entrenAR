@@ -25,6 +25,9 @@ export interface ScheduledWorkClaim extends ScheduledInvocation {
   subjectKey: string;
 }
 
+/** A superseded message can still wake its own newer, unaccepted generation. */
+export type ScheduledWorkState = "stale" | "early" | "leased" | "due" | { unpublished: ScheduledInvocation };
+
 interface ClaimRow {
   attempts: number;
   deadline: Date;
@@ -137,27 +140,40 @@ export class ScheduledWorkRepository {
     return rows[0] ? toClaim(rows[0]) : null;
   }
 
-  /** Bounded recovery claim of due rows (pending past deadline or lease expired), oldest deadline first. */
-  async claimDue(limit: number, kinds?: readonly ScheduledInvocationKind[]): Promise<ScheduledWorkClaim[]> {
-    const bounded = Math.min(Math.max(Math.trunc(limit), 1), SCHEDULED_WORK_MAX_CLAIM_BATCH);
-    const kindFilter = kinds?.length
-      ? Prisma.sql`AND "kind" IN (${Prisma.join(kinds.map((kind) => Prisma.sql`${upper(kind)}::"ScheduledWorkKind"`))})`
-      : Prisma.empty;
-    const rows = await this.prisma.$queryRaw<ClaimRow[]>(Prisma.sql`
-      UPDATE "ScheduledWork"
-      SET "status" = 'PROCESSING'::"ScheduledWorkStatus",
-          "leaseUntil" = ${DB_NOW} + make_interval(secs => ${SCHEDULED_WORK_LEASE_SECONDS}),
-          "leaseFence" = "leaseFence" + 1, "attempts" = "attempts" + 1, "updatedAt" = ${DB_NOW}
-      WHERE "id" IN (
-        SELECT "id" FROM "ScheduledWork"
-        WHERE ${dueCondition()} ${kindFilter}
-        ORDER BY "deadline" ASC
-        LIMIT ${bounded}
-        FOR UPDATE SKIP LOCKED
-      )
-      RETURNING "id", "kind", "subjectKey", "generation", "deadline", "leaseFence", "attempts"
+  /**
+   * Read-only classification of a message that could not be claimed, so the consumer can tell a harmless
+   * stale/terminal delivery (ack) from an early or leased one (must be retried). Never grants authority.
+   */
+  async inspect(identity: ScheduledInvocationIdentity): Promise<ScheduledWorkState> {
+    const rows = await this.prisma.$queryRaw<Array<WorkRow & { leaseUntil: Date | null; now: Date; publishedGeneration: number; status: string }>>(Prisma.sql`
+      SELECT "id", "kind", "status", "generation", "publishedGeneration", "deadline", "leaseUntil", ${DB_NOW} AS "now"
+      FROM "ScheduledWork"
+      WHERE "id" = ${identity.id} AND "kind" = ${upper(identity.kind)}::"ScheduledWorkKind"
     `);
-    return rows.map(toClaim);
+    const row = rows[0];
+    if (!row) return "stale";
+    if (row.generation !== identity.generation) {
+      if (row.generation > identity.generation && row.publishedGeneration < row.generation
+        && (row.status === "PENDING" || row.status === "PROCESSING")) {
+        return { unpublished: toInvocation(row) };
+      }
+      return "stale";
+    }
+    if (row.status === "PENDING") return row.deadline.getTime() > row.now.getTime() ? "early" : "due";
+    if (row.status === "PROCESSING") return row.leaseUntil && row.leaseUntil.getTime() > row.now.getTime() ? "leased" : "due";
+    return "stale";
+  }
+
+  /** Snapshot of due candidates, not leases: each generation must be claimed just before execution. */
+  async dueCandidates(limit: number): Promise<ScheduledInvocationIdentity[]> {
+    const bounded = boundBatch(limit, SCHEDULED_WORK_MAX_CLAIM_BATCH);
+    const rows = await this.prisma.$queryRaw<Array<Omit<WorkRow, "deadline">>>(Prisma.sql`
+      SELECT "id", "kind", "generation" FROM "ScheduledWork"
+      WHERE ${dueCondition()}
+      ORDER BY "deadline" ASC, "id" ASC
+      LIMIT ${bounded}
+    `);
+    return rows.map(({ id, kind, generation }) => ({ id, kind: lower(kind), generation }));
   }
 
   /** Extends a live lease. False means the lease expired or the fence was lost. */
@@ -179,27 +195,38 @@ export class ScheduledWorkRepository {
     );
   }
 
-  /** Returns the row to PENDING with a new deadline; the generation advances so it is republished. */
+  /** A legitimate reschedule starts a new generation with a fresh attempt count. */
   async retry(claim: ScheduledWorkClaim, nextDeadline: Date, reason?: string): Promise<boolean> {
     return (
       (await this.fenced(
         claim,
         Prisma.sql`"status" = 'PENDING'::"ScheduledWorkStatus", "leaseUntil" = NULL, "generation" = "generation" + 1,
-          "deadline" = ${nextDeadline.toISOString()}::timestamptz AT TIME ZONE 'UTC', "lastError" = ${reason?.slice(0, 120) ?? null}`,
+          "deadline" = ${nextDeadline.toISOString()}::timestamptz AT TIME ZONE 'UTC', "attempts" = 0,
+          "lastError" = ${reason?.slice(0, 120) ?? null}`,
       )) > 0
     );
   }
 
   /** Unresolved rows whose current generation was never accepted by the broker (commit/publish gap). */
   async unpublished(limit: number): Promise<ScheduledInvocation[]> {
-    const bounded = Math.min(Math.max(Math.trunc(limit), 1), 100);
+    const bounded = boundBatch(limit, 100);
     const rows = await this.prisma.$queryRaw<WorkRow[]>(Prisma.sql`
       SELECT "id", "kind", "generation", "deadline" FROM "ScheduledWork"
-      WHERE "status" = 'PENDING'::"ScheduledWorkStatus" AND "publishedGeneration" < "generation"
-      ORDER BY "deadline" ASC
+      WHERE ${unpublishedCondition()}
+      ORDER BY "deadline" ASC, "id" ASC
       LIMIT ${bounded}
     `);
     return rows.map(toInvocation);
+  }
+
+  /** Point-in-time continuation signal, including rows skipped because another worker held a lock. */
+  async recoveryBacklog(): Promise<{ due: boolean; unpublished: boolean }> {
+    const [row] = await this.prisma.$queryRaw<Array<{ due: boolean; unpublished: boolean }>>(Prisma.sql`
+      SELECT EXISTS (SELECT 1 FROM "ScheduledWork" WHERE ${dueCondition()}) AS "due",
+             EXISTS (SELECT 1 FROM "ScheduledWork" WHERE ${unpublishedCondition()}) AS "unpublished"
+    `);
+    if (!row) throw new Error("Scheduled work backlog could not be read.");
+    return row;
   }
 
   /** Records broker acceptance for exactly this generation; a newer generation stays unpublished. */
@@ -232,6 +259,14 @@ export class ScheduledWorkRepository {
     `);
     return rows.length;
   }
+}
+
+function boundBatch(limit: number, max: number): number {
+  return Number.isFinite(limit) ? Math.min(Math.max(Math.trunc(limit), 1), max) : 1;
+}
+
+function unpublishedCondition(): Prisma.Sql {
+  return Prisma.sql`"status" = 'PENDING'::"ScheduledWorkStatus" AND "publishedGeneration" < "generation"`;
 }
 
 function dueCondition(): Prisma.Sql {

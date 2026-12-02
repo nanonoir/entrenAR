@@ -51,12 +51,13 @@ describe("ScheduledWorkRepository", () => {
     await expect(repository.claim({ generation: 1, id: CLAIM.id, kind: "expire" })).resolves.toBeNull();
   });
 
-  it("bounds recovery claims and filters kinds", async () => {
-    const { repository, sqlOf } = harness([]);
-    await repository.claimDue(500, ["reconcile", "reset"]);
+  it("lists bounded, ordered candidates without claiming them", async () => {
+    const { repository, sqlOf } = harness([{ generation: 3, id: CLAIM.id, kind: "EXPIRE" }]);
+    await expect(repository.dueCandidates(500)).resolves.toEqual([{ generation: 3, id: CLAIM.id, kind: "expire" }]);
     const sql = sqlOf();
-    expect(sql.values).toEqual(expect.arrayContaining(["RECONCILE", "RESET", 20]));
-    expect(sql.sql).toContain("ORDER BY \"deadline\" ASC");
+    expect(sql.values).toContain(20);
+    expect(sql.sql).toContain('ORDER BY "deadline" ASC, "id" ASC');
+    expect(sql.sql).not.toContain("UPDATE");
   });
 
   it.each([
@@ -79,10 +80,11 @@ describe("ScheduledWorkRepository", () => {
     await expect(repository.complete(CLAIM)).resolves.toBe(false);
   });
 
-  it("retry advances the generation so the new deadline is republished", async () => {
+  it("retry advances the generation and resets attempts for the new deadline", async () => {
     const { repository, sqlOf } = harness([{ id: CLAIM.id }]);
     await repository.retry(CLAIM, DEADLINE);
     expect(sqlOf().sql).toContain('"generation" = "generation" + 1');
+    expect(sqlOf().sql).toContain('"attempts" = 0');
   });
 
   it("cancel advances generation and fence for unresolved rows only", async () => {
@@ -95,6 +97,38 @@ describe("ScheduledWorkRepository", () => {
     expect(sql.sql).toContain("IN ('PENDING', 'PROCESSING')");
   });
 
+  it.each([
+    [[], "stale"],
+    [[{ status: "PENDING", generation: 2, deadline: DEADLINE, leaseUntil: null, now: DEADLINE }], "stale"],
+    [[{ status: "PENDING", generation: 3, deadline: new Date(DEADLINE.getTime() + 1), leaseUntil: null, now: DEADLINE }], "early"],
+    [[{ status: "PENDING", generation: 3, deadline: DEADLINE, leaseUntil: null, now: DEADLINE }], "due"],
+    [[{ status: "PROCESSING", generation: 3, deadline: DEADLINE, leaseUntil: new Date(DEADLINE.getTime() + 1), now: DEADLINE }], "leased"],
+    [[{ status: "PROCESSING", generation: 3, deadline: DEADLINE, leaseUntil: DEADLINE, now: DEADLINE }], "due"],
+    [[{ status: "COMPLETED", generation: 3, deadline: DEADLINE, leaseUntil: null, now: DEADLINE }], "stale"],
+  ])("inspect classifies %j as %s", async (rows, expected) => {
+    const { repository } = harness(rows);
+    await expect(repository.inspect({ generation: 3, id: CLAIM.id, kind: "expire" })).resolves.toBe(expected);
+  });
+
+  it.each(["PENDING", "PROCESSING"])("returns an unaccepted newer generation in %s for targeted repair", async (status) => {
+    const { repository, sqlOf } = harness([
+      { deadline: DEADLINE, generation: 4, publishedGeneration: 3, id: CLAIM.id, kind: "EXPIRE", status },
+    ]);
+    await expect(repository.inspect(CLAIM)).resolves.toEqual({
+      unpublished: { deadline: DEADLINE, generation: 4, id: CLAIM.id, kind: "expire" },
+    });
+    expect(sqlOf().values).toEqual([CLAIM.id, "EXPIRE"]);
+  });
+
+  it.each([
+    ["PENDING", 4],
+    ["CANCELLED", 3],
+    ["FAILED", 3],
+  ])("classifies %s generation 4 with publication %i as stale", async (status, publishedGeneration) => {
+    const { repository } = harness([{ generation: 4, publishedGeneration, status }]);
+    await expect(repository.inspect(CLAIM)).resolves.toBe("stale");
+  });
+
   it("lists unpublished generations and records publication only for the same generation", async () => {
     const { repository, sqlOf } = harness([{ deadline: DEADLINE, generation: 2, id: CLAIM.id, kind: "RESET" }]);
     await expect(repository.unpublished(10)).resolves.toEqual([{ deadline: DEADLINE, generation: 2, id: CLAIM.id, kind: "reset" }]);
@@ -103,5 +137,14 @@ describe("ScheduledWorkRepository", () => {
     const second = harness([]);
     await expect(second.repository.markPublished({ generation: 1, id: CLAIM.id, kind: "reset" })).resolves.toBe(false);
     expect(second.sqlOf().values).toEqual(expect.arrayContaining([CLAIM.id, 1, "RESET"]));
+  });
+
+  it("reports due and unpublished backlog without taking leases", async () => {
+    const backlog = { due: true, unpublished: false };
+    const { repository, sqlOf } = harness([backlog]);
+    await expect(repository.recoveryBacklog()).resolves.toEqual(backlog);
+    expect(sqlOf().sql).toContain('"leaseUntil" <=');
+    expect(sqlOf().sql).toContain('"publishedGeneration" < "generation"');
+    expect(sqlOf().sql).not.toContain("UPDATE");
   });
 });
