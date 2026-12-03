@@ -16,6 +16,7 @@
     "showcase:reset": "node dist/src/modules/showcase-reset/showcase-reset.command.js",
     "showcase:provision-admins": "node dist/src/modules/showcase-release/provision-admins.main.js",
     "showcase:configure-commerce": "node dist/src/modules/showcase-release/configure-commerce.main.js",
+    "showcase:resanitize-descriptions": "node dist/src/modules/catalog/resanitize-descriptions.main.js",
     "showcase:capture-baseline": "node dist/src/modules/showcase-reset/capture-baseline.main.js",
     "catalog:prepare-promotion": "node dist/src/modules/catalog-scraper/operations/prepare-promotion.main.js",
     "commerce:patch-shipping-tariffs": "node dist/src/modules/commerce/shipping-tariff-patch.main.js",
