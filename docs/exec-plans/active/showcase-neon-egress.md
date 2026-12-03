@@ -30,6 +30,46 @@ Retain Vercel, R2 and QStash. Keep checkout Sandbox-only and preserve backend au
 - Compare database-to-API bytes, not browser payload size. Pagination currently makes the response small without limiting bytes retrieved from PostgreSQL.
 - Use measurement and the production transfer trend to set an operating budget below 5 GB/month, with headroom for checkout, CRM and maintenance. Check usage manually if the Free plan does not offer automated quota alerts.
 
+## Isolated production database (prepared 2026-12-03, not cut over)
+
+The owner authorized a new Neon Free project for production. This supersedes waiting for the quota reset for production only. The exhausted project `snowy-wind-27395331` was not modified and becomes staging-only. No Vercel variable or deployment changed.
+
+| Item | Value |
+|---|---|
+| Project | `EntrenAR-prod`, `curly-firefly-05708638`, Free plan, PostgreSQL 16, AWS São Paulo |
+| Branch / endpoint | `br-divine-feather-b6riq5a7` / `ep-wandering-violet-b6zcxygn`, database `neondb` |
+| Direct target fingerprint | `e656b71942aef0d7d6da79c526956ea702a0df8690a548147c44a820baf257fa` |
+| Import run | `run-20261203110746049-516d6b0a` (promoted from `run-20261203042356691-237d24f2`) |
+| Release ref | `production-2026-12-03-r2` |
+| CRM seed / reference date | `entrenar-production-r2-20261203` / `2026-12-03T00:00:00Z` |
+| CRM manifest digest | `ee4b3ed784206e8360ec06fd4aa85ce2145a74344980678e0eff56fb578778cd` |
+| Stock seal | version 1, 875 rows, `dcfdc8d28e7ea51eda52bf3b20307f54dca2767a202a74caeb00475e159340d2` |
+
+Evidence:
+
+- 22 migrations applied over the direct URL with strict TLS.
+- A restored database has no import receipt for its own target, and the release guard requires one. So the empty target first ran the normal chain on a fresh run: R2 reconciliation (read-only, 4,254 objects), 60 categories, preflight and `catalog:import` (686 products, 1,169 variants, 4,254 images, 2,230 links). No run file was edited by hand.
+- The pre-CRM dump (SHA-256 `78e4e514…`) then replaced those rows (`pg_restore --clean --if-exists --no-acl --single-transaction`). The baseline digest matched `747c3c8f…`, and a read-only reconciliation of the restored rows against the run manifest returned no mismatches. The receipt therefore records the import into this target; the current row IDs come from the dump.
+- CRM generation: 20 customers, 80 orders, 3 suppliers, 4 purchases, 6 coupons, 8 abandonments (270 s); exact rerun returned `already-generated`. The CRM manifest reuses the earlier disposable-restore evidence for the same dump.
+- Seal rerun returned `existing`; admin rerun returned `unchanged` (2 admins, existing emails and passwords).
+- `runtime-role.sql` and `verify-runtime-role.sql` passed. `entrenar_runtime` has a new password and read the seal through the pooler over TLS 1.3 with `verify-full`.
+
+Private artifacts in `%LOCALAPPDATA%\entrenar-ops`: `neon-prod2.dpapi.json` (direct URL, runtime password, pooled runtime URL), `release-inventory-prod2.json`, `manifest-prod2-*.json`, `prod2-seal.json`, `release-record-prod2.json`, `cutover-entrenar-api-prod2.json`.
+
+Not recovered: orders, payments and other activity created in the old production database after the backup. Transfer used by this preparation was not measured (the Neon console reports usage with a delay).
+
+### Cutover checklist (after the query-egress fix is reviewed)
+
+1. If the reviewed fix adds a migration, apply it to `EntrenAR-prod` with `db:migrate:deploy`, then rerun both runtime-role scripts.
+2. In Vercel `entrenar-api`, Production only, replace:
+   - `DATABASE_URL`: secret, `runtimePooledUrl` from `neon-prod2.dpapi.json`.
+   - `SHOWCASE_BASELINE_DB_FINGERPRINT`: `e656b71942aef0d7d6da79c526956ea702a0df8690a548147c44a820baf257fa`.
+   - `SHOWCASE_BASELINE_SHA256`: `dcfdc8d28e7ea51eda52bf3b20307f54dca2767a202a74caeb00475e159340d2`.
+   Keep every other variable (admin emails, auth secrets, CORS, QStash, Sandbox pins, scheduler and cron gates). Confirm `OWNER_ADMIN_EMAIL` and `DEMO_ADMIN_EMAILS` are present.
+3. Redeploy the reviewed commit. Keep the previous deployment ID; it points at the old database, so rolling back restores the outage, not data.
+4. Verify liveness, readiness and database health, 686 products, one R2 image, owner and demo login, and 401 on unauthenticated admin routes.
+5. Verify one Sandbox purchase with its webhook and scheduled expiry. Messages queued before cutover reference rows absent from the new database; check QStash for retries.
+6. Return the storefront from the read-only fallback to live data, then check Neon transfer after one hour and after one day.
 ## Progress Tracking
 
 - [x] Confirm quota failure and reproduce the HTTP symptom.
@@ -40,6 +80,7 @@ Retain Vercel, R2 and QStash. Keep checkout Sandbox-only and preserve backend au
 - [x] Verify the Vercel candidate `dpl_W478qnmB5BbUgksEQVs7FxiLWzuT` before aliasing it. After promotion, both `entrenar.shop` and `www.entrenar.shop` returned HTTP 200, retaining the homepage and showing the featured-products unavailable message. API readiness still returned 503; the approved read-only browse fallback and live recovery remain separate.
 - [x] Promote the approved read-only catalog fallback from `521bbaf` (`dpl_59Nb2f1szZPrhJkcXDqrUUY59V95`). Candidate and public checks passed: homepage links to the fallback, listing pages show 24 products, detail and empty search render, a sampled approved R2 image returns 200, and fallback product pages have no stock, variants or purchase controls. Node 22 harness and production build passed. Live API readiness is still 503.
 - [x] Implement bounded public queries and caching on `fix/catalog-query-egress`. Results below.
+- [x] Prepare the isolated production database `EntrenAR-prod` (see above).
 - [x] Cut over to the isolated production database `EntrenAR-prod` (2026-12-03, commit `f9812ca`). Evidence under "Cutover".
 - [ ] Monitor transfer and verify scheduled recovery; resolve the UNKNOWN attempt on `EN-20261203-1785C4B0`.
 
@@ -48,6 +89,19 @@ Retain Vercel, R2 and QStash. Keep checkout Sandbox-only and preserve backend au
 - Run focused catalog repository/service tests against PostgreSQL and the frontend acceptance harness. Compare visibility, availability, search, sort ties, totals, facets, price bounds and empty results against the current public contract.
 - With the same fixture and bounded request sequence, measure database-to-API transfer and query counts before/after for home, listing, detail, cart offers and account. Require no full-catalog materialization on these request paths and no database reads on a warm public cache hit. Report actual reduction and projected transfer with headroom before cutover.
 - Simulate dependency unavailability outside production: browse remains usable or shows a scoped message; login and checkout never use static data as live authority. Test Sandbox payment, signature handling, stock validation, and automatic recovery/reset after restoring the live database.
+- Egress harness (`npx tsx tests/egress/measure-db-egress.ts`, see `tests/egress/README.md`), baseline before query fixes at `26e173d`, 2026-12-03, synthetic catalog of production size on disposable PostgreSQL 16. PostgreSQL protocol bytes without TLS; repeat visits with the Next server runtime were the same within a few kB, because no read cache exists at this commit.
+
+  | Flow | API requests | SELECTs | DB→API bytes |
+  | --- | ---: | ---: | ---: |
+  | Home (current page) | 1 | 7 | 3,502,574 |
+  | Home (deployed `a0524b6`, 7-page fan-out) | 7 | 49 | 24,522,288 |
+  | Category listing | 2 | 8 | 3,507,892 |
+  | Brand directory | 1 | 7 | 3,502,574 |
+  | Product detail + related | 8 | 56 | 24,531,488 |
+  | Cart offers | 7 | 49 | 24,518,018 |
+  | Quick-buy product | 1 | 7 | 13,470 |
+  | Mi cuenta (4 favorites) | 8 | 66 | 24,589,669 |
+  | Total | 35 | 249 | 108,687,973 |
 
 ## Query egress results (step 2 + 3)
 
@@ -140,3 +194,4 @@ Follow-up the same day: admin product create, edit and duplicate apply the same 
 - Neon EntrenAR-prod baseline 15:39 UTC: transfer 41,499,621 B, compute 3,482 s, active 13,904 s (endpoint active from checks).
 - 19:41 UTC: transfer 44,562,286 B (+3.06 MB in 4 h), compute 5,379 s, active 21,352 s; endpoint idle, last active 18:59:12Z, suspended 19:04:17Z (~5 min idle suspend confirmed).
 - Production runtime logs (Hobby retains ~30 min; 926 lines sampled): zero `scheduler` requests, so no recurring 5-min `/internal/scheduler/qstash` calls.
+- 2026-12-03T14:41Z: Resolved stuck order EN-20261203-1785C4B0 via owner `POST /admin/sales/:id/payment/resolve-unknown` (provider re-check found no order): attempt 1 CANCELLED, order CANCELLED, unresolvedReconciliation=false; stock-ledger entry and post-resolution log cadence still pending verification (admin login rate-limited).
