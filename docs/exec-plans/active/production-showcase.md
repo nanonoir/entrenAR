@@ -87,4 +87,6 @@ Record deployed evidence in order: (1) backend liveness and readiness on the iso
 
 ## Final Implementation Outcome
 
+Delivery exception: the owner approved one draft PR to `main` above the normal 600-line limit. The diff contains 12,754 authored code and test lines (+12,433 / −321), excluding documentation and lockfiles. Keeping the release together lets reviewers compare the deployed showcase and its verification evidence as one unit. This exception does not waive the cron acceptance gate or authorize a merge.
+
 Production API and storefront are deployed from `a0524b6`. `entrenar.shop` and `www.entrenar.shop` serve the storefront over HTTPS. Sandbox checkout is live: payment `EN-20261203-D8138626` was approved, Mercado Pago delivered `order.processed` with HTTP 200 to `entrenar-api.vercel.app`, and an unsigned webhook returns 401. The interrupted-publication exercise is complete for synthetic order `EN-20261203-AB167C72` (commit `275d4b0`): recovery republished the same expiry generation, both callbacks returned HTTP 200, the order was cancelled, and the ledger recorded exactly one compensation. The daily Vercel cron remains registered at `0 6 * * *` and has not been observed firing automatically. `api.entrenar.shop` was not attached; the API remains on `entrenar-api.vercel.app`.
