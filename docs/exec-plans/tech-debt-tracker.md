@@ -99,6 +99,16 @@ Concrete unresolved technical debt items tracked across the EntrenAR repository.
 - **Impact**: Behavior for 3DS challenges and risk alerts in production relies on published provider specifications and simulated harnesses rather than observed live sandbox executions.
 - **Reference**: `docs/exec-plans/completed/mercadopago-card-payments.md`, `backend/src/modules/payments/mercadopago/mercadopago-orders.http-adapter.ts`.
 
+### 22. Seed upserts products before their variants and trips the deferred variant constraint
+- **Context**: `backend/prisma/seed.ts` (`seedCatalog`) upserts each product, then its category link, and only afterwards its variants, each as its own statement. Migration `20260926010000_catalog_import_readiness_constraints` installs `product_requires_variant` as `DEFERRABLE INITIALLY DEFERRED`: the check runs when the product insert commits and raises `Product p-whey-pro must have at least one ProductVariant` because no variant exists yet. This is pre-existing and breaks the integration suites that load the seed: `commerce.integration-spec.ts`, checkout (`checkout-quote.integration-spec.ts`, `checkout-completion.integration-spec.ts`, `backend/test/support/checkout-database-fixtures.ts`), catalog seed (`catalog-persistence.integration-spec.ts`), and card payment (`payments-card.integration-spec.ts`).
+- **Impact**: Those suites fail at seed time on a database that has the constraint, so they cannot report commerce, checkout, catalog, or card-payment behavior.
+- **Reference**: `backend/prisma/seed.ts`, `backend/prisma/migrations/20260926010000_catalog_import_readiness_constraints/migration.sql`.
+
+### 23. Showcase-reset simultaneous-reset case timed out under Docker load
+- **Context**: `backend/test/showcase-reset.integration-spec.ts` (“lets exactly one of several simultaneous resets mutate and skips the rest without a session lock”) once exceeded its 15-second test timeout. The run was not isolated from other Docker load, so the timeout is not evidence that the lock behavior failed.
+- **Impact**: A loaded machine can fail this integration case without a product defect. Re-run it on an otherwise idle disposable database before treating a timeout as a regression.
+- **Reference**: `backend/test/showcase-reset.integration-spec.ts`.
+
 ## Resolved Items
 
 ### 12. CRM Showcase Runtime Verification (Resolved: 2026-10-09)
