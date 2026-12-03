@@ -36,7 +36,13 @@ const UNSETTLED_FOR_EXPIRY: readonly PaymentAttemptStatus[] = [PaymentAttemptSta
 export type AttemptReconcileResult =
   | { outcome: "settled" }
   | { nextReconcileAt: Date; outcome: "not_due" }
-  | { nextReconcileAt: Date | null; outcome: ReconcileOutcome | "leased"; reconcileLeaseUntil: Date | null };
+  | {
+    nextReconcileAt: Date | null;
+    outcome: ReconcileOutcome | "leased";
+    reconcileLeaseUntil: Date | null;
+    status: PaymentAttemptStatus;
+    submittedAt: Date;
+  };
 
 const scheduledAttemptState = { nextReconcileAt: true, reconcileLeaseUntil: true, status: true, submittedAt: true } as const;
 
@@ -137,11 +143,16 @@ export class PaymentReconciliationService {
       return { outcome: "settled" };
     }
 
-    const { nextReconcileAt, reconcileLeaseUntil } = row;
+    const { nextReconcileAt, reconcileLeaseUntil, status, submittedAt } = row;
     if (!claim && nextReconcileAt && nextReconcileAt > await this.repository.databaseNow()) {
       return { nextReconcileAt, outcome: "not_due" };
     }
-    return { nextReconcileAt, outcome, reconcileLeaseUntil };
+    return { nextReconcileAt, outcome, reconcileLeaseUntil, status, submittedAt };
+  }
+
+  /** Hands a still-UNKNOWN attempt over to manual resolution; same reason as the attention sweep, idempotent. */
+  async escalateUnknown(attemptId: string): Promise<void> {
+    await this.reducer.flagAttention(attemptId, "unresolved_unknown_outcome");
   }
 
   /** Claims and reconciles due attempts with a bounded HTTP concurrency. */

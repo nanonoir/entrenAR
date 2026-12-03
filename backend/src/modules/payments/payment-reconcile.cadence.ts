@@ -33,6 +33,17 @@ export function pendingReconcileDelayMs({ attemptAgeMs, reviewAgeMs }: PendingCa
   return 5 * MINUTE;
 }
 
+/**
+ * Backoff of the durable (on-demand) wake-up after a read that could not resolve an attempt. Every wake queries the
+ * database, so each delay stays well above a serverless database's 5-minute idle suspension. Derived from the
+ * attempt age, which is already persisted, so no attempt counter is needed.
+ */
+export function unresolvedRetryDelayMs(attemptAgeMs: number): number {
+  if (attemptAgeMs < PAYMENT_THRESHOLDS.unknownAttentionMs) return 15 * MINUTE;
+  if (attemptAgeMs < 2 * HOUR) return HOUR;
+  return 6 * HOUR;
+}
+
 /** True once the retry deadline is reached: `retryUntil <= now`, with the database clock as `now`. */
 export function isRetryWindowExpired(retryUntil: Date | null, databaseNow: Date): boolean {
   return retryUntil !== null && retryUntil.getTime() <= databaseNow.getTime();

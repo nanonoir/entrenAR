@@ -1,3 +1,4 @@
+import { PAYMENT_THRESHOLDS, unresolvedRetryDelayMs } from "../payment-reconcile.cadence";
 import type { PaymentReconciliationService } from "../payment-reconciliation.service";
 import type { PaymentsRepository } from "../payments.repository";
 import type { PaymentExpiryScheduling } from "./payment-expiry-scheduling";
@@ -6,8 +7,8 @@ import type { ScheduledWorkClaim } from "./scheduled-work.repository";
 import type { ScheduledWorkHandler, ScheduledWorkOutcome } from "./scheduled-work.runner";
 
 export const SCHEDULED_RECONCILE_BUSY_DELAY_MS = 60_000;
-export const SCHEDULED_RECONCILE_FAILURE_DELAY_MS = 5 * 60_000;
-export const SCHEDULED_EXPIRY_BLOCKED_DELAY_MS = 5 * 60_000;
+/** A blocked expiry needs no polling: settling the attempt reschedules or voids the window. This is only a backstop. */
+export const SCHEDULED_EXPIRY_BLOCKED_DELAY_MS = 6 * 60 * 60_000;
 export const SCHEDULED_EXPIRY_POSTPONED_DELAY_MS = 2 * 60_000;
 
 type DatabaseClock = Pick<PaymentsRepository, "databaseNow">;
@@ -41,12 +42,13 @@ export class PaymentExpiryHandler implements ScheduledWorkHandler {
 
 /**
  * Wake-up for an attempt's next authoritative read (subjectKey = attempt id). Reuses the fenced reconciliation
- * claim and the reducer. Absence of a provider order or a provider failure keeps the work open: uncertain stock
- * is never released from here and nothing is ever terminally failed.
+ * claim and the reducer. Absence of a provider order or a provider failure backs off: uncertain stock is never
+ * released from here and nothing is ever terminally failed. An attempt still UNKNOWN once an admin may resolve it
+ * is flagged for attention and its wake completes; admin resolution or a webhook settles it from then on.
  */
 export class PaymentReconcileHandler implements ScheduledWorkHandler {
   constructor(
-    private readonly reconciliation: Pick<PaymentReconciliationService, "reconcileAttempt">,
+    private readonly reconciliation: Pick<PaymentReconciliationService, "reconcileAttempt" | "escalateUnknown">,
     private readonly clock: DatabaseClock,
     private readonly expiry: Pick<PaymentExpiryScheduling, "flushForAttempt" | "repairLeasedWake">,
   ) {}
@@ -67,9 +69,19 @@ export class PaymentReconcileHandler implements ScheduledWorkHandler {
     const now = (await this.clock.databaseNow()).getTime();
     const isFailure = result.outcome === "failed" || result.outcome === "unresolved";
     const reason = isFailure || result.outcome === "leased" ? result.outcome : "open";
+    const attemptAgeMs = now - result.submittedAt.getTime();
+    // "leased" and "stale" mean another worker owns the read: never give up on its behalf.
+    if ((isFailure || result.outcome === "applied") && result.status === "UNKNOWN"
+      && attemptAgeMs >= PAYMENT_THRESHOLDS.unknownAttentionMs) {
+      await this.reconciliation.escalateUnknown(claim.subjectKey);
+      return { type: "done" };
+    }
     const deadline = Math.max(result.nextReconcileAt?.getTime() ?? 0, result.reconcileLeaseUntil?.getTime() ?? 0);
-    // Follow the persisted cadence (including Retry-After). Only use a relative fallback if neither value is still ahead.
-    const at = new Date(deadline > now ? deadline : now + (isFailure ? SCHEDULED_RECONCILE_FAILURE_DELAY_MS : SCHEDULED_RECONCILE_BUSY_DELAY_MS));
+    // Unresolved reads back off, never earlier than the persisted deadline (which carries Retry-After). Otherwise
+    // follow the persisted cadence, with a relative fallback only if neither value is still ahead.
+    const at = new Date(isFailure
+      ? Math.max(deadline, now + unresolvedRetryDelayMs(attemptAgeMs))
+      : deadline > now ? deadline : now + SCHEDULED_RECONCILE_BUSY_DELAY_MS);
     return { at, reason, type: "retry" };
   }
 }

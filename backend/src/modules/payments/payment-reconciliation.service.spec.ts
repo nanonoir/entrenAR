@@ -243,7 +243,7 @@ describe("PaymentReconciliationService", () => {
         .mockResolvedValueOnce({ nextReconcileAt: next, reconcileLeaseUntil: null, status: PaymentAttemptStatus.PROCESSING });
       port.getOrder.mockResolvedValue({ id: "ORD1" });
       reducer.applyObservation.mockResolvedValue({});
-      expect(await service.reconcileAttempt("a")).toEqual({ nextReconcileAt: next, outcome: "applied", reconcileLeaseUntil: null });
+      expect(await service.reconcileAttempt("a")).toEqual({ nextReconcileAt: next, outcome: "applied", reconcileLeaseUntil: null, status: PaymentAttemptStatus.PROCESSING });
       expect(reducer.applyObservation).toHaveBeenCalledWith("a", { id: "ORD1" }, 7);
 
       prisma.$queryRaw.mockResolvedValue([{ id: "a", providerOrderId: null, reconcileFence: 8 }]);

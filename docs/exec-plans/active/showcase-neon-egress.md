@@ -128,4 +128,6 @@ Neon compute (read at 15:07Z): 0.97 CU-hrs, 41.5 MB transfer, 44.38 MB storage (
 
 Proposed fix (not applied): back off exponentially for `unresolved`/`failed` reconcile and `blocked` expiry retries (for example 5, 15, 60 minutes, capped at 6 hours), with every delay comfortably above 5 minutes. Once the attempt is old enough for admin resolution, raise attention and stop automatic polling, or poll daily.
 
+Fix on `fix/reconcile-retry-backoff` (not deployed, no migration): the scheduled reconcile handler backs unresolved reads off by attempt age (15 min, 1 h, 6 h), and completes the wake of an attempt still `UNKNOWN` at 30 minutes after flagging `unresolved_unknown_outcome`. Blocked expiry waits 6 h. The daily cron does not re-read pending attempts, so a webhook or admin resolution settles a stopped one. Still on short loops: `postponed` expiry (2 min, unbounded) and open `PROCESSING`/`ACTION_REQUIRED` attempts following the 2 to 15 min cadence.
+
 Follow-up the same day: admin product create, edit and duplicate apply the same sanitizer (catalog tests: 154 passed, 18 skipped). The read-only fallback snapshot on `fix/showcase-static-storefront` was regenerated from `run-20261203110746049-516d6b0a` (686 products, descriptions with residue 100 to 0, all other fields unchanged).
