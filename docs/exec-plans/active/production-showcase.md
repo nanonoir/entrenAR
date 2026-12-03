@@ -63,9 +63,12 @@ Deliver production hardening, sanitized catalog migration, infrastructure, CI/CD
 - [x] Restore the pre-CRM production backup into disposable PostgreSQL 16 and confirm the baseline digest matches. Generate the production-specific synthetic CRM (20 customers and 80 orders), verify an exact rerun, seal stock for 875 variants and provision two admins.
 - [x] Apply and verify the production runtime role grants. Verify its pooled TLS login and read access to the stock seal, then bind the production Vercel API settings to that pooled role and seal only. The direct owner connection is not in Vercel.
 - [x] Deploy the frontend staging project `entrenar-web-staging` with API data sources. The catalog requires `NEXT_PUBLIC_CATALOG_API_BASE_URL`, which has no fallback. Backend CORS is restricted to the staging origin.
-- [ ] Resolve deployment design and confirm account/resource access.
-- [ ] Implement and independently review release changes.
-- [ ] Provision, migrate, reconcile, verify, and promote.
+- [x] Deploy production API `a0524b6` to `entrenar-api` (functions `gru1`, `dpl_FRbjuxW1Tsj5frMut6NU8uAdxPoA`). Liveness, readiness and database health returned 200; admin customers returned 401; docs returned 404. HSTS, CSP, nosniff, SAMEORIGIN and no-referrer are present. Catalog total is 686 and images use the existing public r2.dev host. CORS allows `entrenar.shop`, `www.entrenar.shop` and `entrenar-web.vercel.app`. No 2FA prompt.
+- [x] Deploy `entrenar-web` with API data sources, catalog base `https://entrenar-api.vercel.app/api/v1`, mock admin flags off, and an independent admin-gate secret. `https://entrenar.shop` rendered a product page and R2 images; a sampled image returned 200 `image/webp`.
+- [x] Instant-rollback `entrenar-api` to `dpl_C8xam6hKxTKcCPQJs4MnAfXygVJK` and back to `dpl_8Bz3HSdRVsyAjsxSVC6z7cKDUSTr`. Health stayed 200. No 2FA. The web project had one deployment, so it was not rolled back. Later promotions moved the API alias to the scheduler deploy and then the Sandbox deploy.
+- [x] Enable the production scheduler gates and QStash publish-on-demand on the same Free US account. That account has zero schedules, matching staging. Unauthenticated cron returns 401 and an unsigned QStash POST returns 401. Vercel cron remains `0 6 * * *`. The daily invocation was not fired.
+- [x] Attach `entrenar.shop` and `www.entrenar.shop` to `entrenar-web` with DNS-only apex A records and a www CNAME. The existing `api-dev` tunnel and `assets` R2 records were left unchanged. Both hosts return HTTPS 200; certificates are valid through 2027-03-03.
+- [x] Point TestApp-ac3d1d15 production webhook at `https://entrenar-api.vercel.app/api/v1/payments/mercadopago/webhooks`. Sandbox only; an unsigned POST returns 401. Checkout `EN-20261203-D8138626` was approved for ARS 23,499. Mercado Pago recorded `order.processed` HTTP 200 to `entrenar-api.vercel.app` (`ORDTST01M8X9M0NZQZ3TD503NQWD14XB`).
 
 ## Validation
 
@@ -83,4 +86,4 @@ Record deployed evidence in order: (1) backend liveness and readiness on the iso
 
 ## Final Implementation Outcome
 
-Pending. No production deployment or data migration has taken place.
+Production API and storefront are deployed from `a0524b6`. `entrenar.shop` and `www.entrenar.shop` serve the storefront over HTTPS, and one Sandbox payment was approved with a signed webhook accepted by `entrenar-api.vercel.app`. The isolated interrupted-publication exercise is still open. The daily cron is registered and has not been observed firing. `api.entrenar.shop` was not attached; the API remains on `entrenar-api.vercel.app`.
