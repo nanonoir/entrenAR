@@ -1,4 +1,5 @@
 import Image from "next/image";
+import Link from "next/link";
 import { Container } from "@/components/ui/Container";
 import { HeroCarousel } from "@/components/shop/home/HeroCarousel";
 import { HomeCategoryCard } from "@/components/shop/home/HomeCategoryCard";
@@ -46,9 +47,14 @@ export default async function HomePage() {
             </h2>
           </div>
           {catalogUnavailable ? (
-            <p className="text-sm text-text-muted">
-              No pudimos cargar los productos destacados. Volvé a intentar en unos minutos.
-            </p>
+            <div>
+              <p className="text-sm text-text-muted">
+                No pudimos cargar los productos destacados. Volvé a intentar en unos minutos.
+              </p>
+              <Link className="mt-3 inline-block text-sm font-semibold underline" href="/catalogo-respaldo">
+                Ver el catálogo de respaldo (solo lectura)
+              </Link>
+            </div>
           ) : (
             <QuickBuyController>
               <HorizontalProductScroller ariaLabel="Los mas vendidos">

@@ -19,6 +19,7 @@ async function main() {
     assert.equal(requests[0]!.searchParams.get("sort"), "best-selling");
     assert.match(html, /EXPLORA NUESTRAS CATEGOR/);
     assert.match(html, /No pudimos cargar los productos destacados/);
+    assert.match(html, /href="\/catalogo-respaldo"/);
     assert.doesNotMatch(html, /data-quick-buy-product-id|Los mas vendidos/);
   } finally {
     globalThis.fetch = originalFetch;
