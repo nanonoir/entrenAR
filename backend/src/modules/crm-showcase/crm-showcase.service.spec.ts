@@ -62,7 +62,8 @@ describe("Neon release purpose", () => {
     expect(result.counts).toMatchObject({ Product: 1, Order: 1, ScheduledWork: 0 });
     expect(JSON.stringify(result)).not.toMatch(/visitor/);
     expect(fixture.tx.orderHistory.create).not.toHaveBeenCalled();
-    expect(fixture.client.$transaction).toHaveBeenCalledWith(expect.any(Function), expect.objectContaining({ timeout: 120_000 }));
+    expect(fixture.client.$transaction).toHaveBeenCalledWith(expect.any(Function), expect.objectContaining({ timeout: 900_000 }));
+    expect(fixture.tx.$executeRawUnsafe).toHaveBeenCalledWith("SET LOCAL statement_timeout = '900s'");
   });
 
   it("binds generation to the post-import digest, then writes once with release provenance in the marker", async () => {

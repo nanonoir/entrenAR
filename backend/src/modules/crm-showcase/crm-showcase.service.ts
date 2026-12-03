@@ -196,10 +196,17 @@ function transactionOnlyClient(): PrismaService {
   return new Proxy({}, { get() { throw new Error("Release generation must use only the guarded transaction."); } }) as unknown as PrismaService;
 }
 
+/**
+ * Budget of the one-shot Neon release transaction. The atomic graph issues thousands of sequential statements, and an
+ * operator far from the database region pays the round trip on each one (measured: >120 s from Argentina to São Paulo).
+ * The graph stays in one transaction; only this pre-traffic, gate-exclusive CLI gets the wider bound.
+ */
+export const NEON_RELEASE_TRANSACTION_TIMEOUT_MS = 900_000;
+
 /** The mutation gate's default 12 s budget is too short for the atomic graph; widen it for this command only. */
 class LongTransactionGate extends MutationGate {
   override runExclusive<T>(prisma: PrismaClient, callback: (transaction: Prisma.TransactionClient) => Promise<T>): Promise<T> {
-    return super.runExclusive(prisma, callback, { timeout: 120_000, maxWait: 15_000, isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
+    return super.runExclusive(prisma, callback, { timeout: NEON_RELEASE_TRANSACTION_TIMEOUT_MS, maxWait: 15_000, isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
   }
 }
 
@@ -207,7 +214,7 @@ export class NeonShowcaseRelease {
   constructor(private readonly target: AuthorizedReleaseTarget, private readonly deps: GuardedReleaseDeps = {}) {}
 
   private guarded<T>(callback: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
-    return runGuardedRelease(this.target, async (tx) => { await tx.$executeRawUnsafe("SET LOCAL statement_timeout = '120s'"); return callback(tx); }, { ...this.deps, gate: this.deps.gate ?? new LongTransactionGate() });
+    return runGuardedRelease(this.target, async (tx) => { await tx.$executeRawUnsafe(`SET LOCAL statement_timeout = '${NEON_RELEASE_TRANSACTION_TIMEOUT_MS / 1000}s'`); return callback(tx); }, { ...this.deps, gate: this.deps.gate ?? new LongTransactionGate() });
   }
 
   /** Read-only: same target verification and gate, emits the digest and safe prerequisite counts only. */
