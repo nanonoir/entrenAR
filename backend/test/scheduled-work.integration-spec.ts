@@ -94,7 +94,7 @@ describe("Scheduled work leases (PostgreSQL integration)", () => {
   it("keeps the obligation when a competing preadmission fails or the business transaction rolls back", async () => {
     const work = await scheduleFromNow(SCHEDULED_WORK_ADMISSION_MIN_LEAD_MS + 30_000);
     const transaction = new PaymentsTransaction(prisma);
-    const deps = { required: true, store: repository };
+    const deps = { mode: "durable" as const, store: repository };
     const winner = new PaymentSchedulingAdmission({
       ...deps, publisher: { publishInvocation: (invocation) => repository.markPublished(invocation) },
     });
@@ -128,7 +128,7 @@ describe("Scheduled work leases (PostgreSQL integration)", () => {
       await repository.markPublished(invocation);
       return true;
     });
-    const admission = new PaymentSchedulingAdmission({ required: true, store: repository, publisher: { publishInvocation } });
+    const admission = new PaymentSchedulingAdmission({ mode: "durable", store: repository, publisher: { publishInvocation } });
     const results = await Promise.allSettled([admission.preadmit(first), admission.preadmit(second)]);
     const rows = await prisma.scheduledWork.findMany({ where: { subjectKey: first.subjectKey } });
     ids.push(...rows.map((row) => row.id));
