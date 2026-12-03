@@ -1,0 +1,47 @@
+# Restore the showcase and reduce Neon transfer
+
+## Objective
+
+Restore `entrenar.shop` without recurring cost or VPS usage. Keep public catalog traffic within Neon Free limits and prevent a database outage from taking down the storefront.
+
+## Context
+
+Neon reported that the EntrenAR project's 5 GB monthly transfer allowance was exhausted. Production and staging share that allowance. Vercel API logs show quota rejections; liveness stayed 200, readiness returned 503, and the public catalog returned 500. Neon did not expose query history while compute was suspended. The incident proves quota exhaustion, not the share attributable to any particular workload.
+
+At deployed commit `a0524b6`, `HomePage` (`src/app/(shop)/page.tsx`) calls `getPublicProducts`, which requests every 100-item page with `cache: "no-store"` (`src/lib/api/catalog`). For each request, `CatalogQueryService.publicProducts` loads all products with category links, images and variants, then filters, sorts and slices in memory. With 686 public products, one home render can trigger seven full catalog reads. Product details, account and cart offers also call the all-pages adapter. A one-page category or search listing still triggers a full backend read. R2 image binaries are not downloaded from Neon by these queries.
+
+## Scope & Non-Goals
+
+Retain Vercel, R2 and QStash. Keep checkout Sandbox-only and preserve backend authority for prices, stock, authorization and payment transitions. Do not change billing or silently discard data. Do not rotate projects when they run out of quota.
+
+## Execution Plan
+
+1. **Preserve evidence and identify the recovery source.** Verify backup date, contents and restorability before cutover. Compare available production/staging request counts and operational timelines (imports, dumps, checks, reset and scheduled work). Treat missing historical attribution as an explicit limit. Reproduce the old code against a disposable copy of the same catalog and record database-to-API bytes and catalog query counts for a fixed, small set of requests.
+2. **Restore the public storefront safely.** Use the frozen, approved catalog and existing R2 URLs for a last-known-good read-only storefront or a usable fallback. If live checkout cannot verify price and stock, show it as unavailable; never write against the snapshot. Leave the old database untouched.
+3. **Remove full-catalog reads from public flows.** Serve a bounded list of available best sellers for home, bounded related products for detail pages, bounded offers for the cart, and only the product records needed by the account flow. Apply visibility, filters, stable ordering and pagination in PostgreSQL. Use dedicated public projections so admin and detail contracts do not change accidentally. Compute facets and price bounds over their existing complete scope, not from a page; compute public brand counts with a scoped aggregate instead of loading all products.
+4. **Cache bounded public reads.** Cache only successful anonymous responses for normalized keys with a bounded revalidation interval. Cap page size and constrain cache misses for high-cardinality searches. Keep stock and price validation at checkout uncached. Public browse should fall back to the last verified snapshot or a clear unavailable state, not the generic site error; CRM and commerce remain unavailable if the live database is down.
+5. **Recover live production.** Use an independently quota-scoped Neon Free project for production, separate from staging. Restore and verify the latest usable production backup, or disclose and obtain approval for a demo rebuild if the backup cannot preserve changes. Verify the runtime role, stock seal and pending payment/scheduler state before switching the Vercel API connection. Keep a deployable read-only storefront as fallback; the blocked Neon database is not a viable rollback.
+
+## Decisions & Rationale
+
+- Fix the query path before exposing another Free project to public traffic. Isolation keeps staging tests off the production allowance but does not reduce per-request transfer.
+- Compare database-to-API bytes, not browser payload size. Pagination currently makes the response small without limiting bytes retrieved from PostgreSQL.
+- Use measurement and the production transfer trend to set an operating budget below 5 GB/month, with headroom for checkout, CRM and maintenance. Check usage manually if the Free plan does not offer automated quota alerts.
+
+## Progress Tracking
+
+- [x] Confirm quota failure and reproduce the HTTP symptom.
+- [x] Confirm full-catalog reads in the deployed code and identify user-facing callers.
+- [ ] Verify backup and quantify baseline transfer in isolation.
+- [ ] Restore a read-only storefront and implement bounded public queries and caching.
+- [ ] Validate and cut over to the isolated production database; monitor transfer and verify scheduled recovery.
+
+## Validation
+
+- Run focused catalog repository/service tests against PostgreSQL and the frontend acceptance harness. Compare visibility, availability, search, sort ties, totals, facets, price bounds and empty results against the current public contract.
+- With the same fixture and bounded request sequence, measure database-to-API transfer and query counts before/after for home, listing, detail, cart offers and account. Require no full-catalog materialization on these request paths and no database reads on a warm public cache hit. Report actual reduction and projected transfer with headroom before cutover.
+- Simulate dependency unavailability outside production: browse remains usable or shows a scoped message; login and checkout never use static data as live authority. Test Sandbox payment, signature handling, stock validation, and automatic recovery/reset after restoring the live database.
+
+## Final Implementation Outcome
+
+Pending. Diagnosis and planning only; no production changes made.
