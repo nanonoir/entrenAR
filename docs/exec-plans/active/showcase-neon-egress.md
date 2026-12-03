@@ -34,6 +34,8 @@ Retain Vercel, R2 and QStash. Keep checkout Sandbox-only and preserve backend au
 - [x] Confirm full-catalog reads in the deployed code and identify user-facing callers.
 - [x] Verify the pre-CRM backup SHA-256 and prior restore digest. This backup predates production CRM and subsequent Sandbox activity; it cannot be used as a current production cutover source without further recovery decisions.
 - [x] Measure the deployed catalog path twice against the restored backup on disposable PostgreSQL 16.16. Home: 24,493,791 PostgreSQL-to-app bytes across 49 SELECTs; one 20-item category page: 3,499,113 bytes across 7 SELECTs; product detail plus related items: 24,514,074 bytes across 56 SELECTs. The single-product endpoint alone transferred 20,283 bytes. These stable loopback PostgreSQL protocol measurements exclude TLS, HTTP and images and do not establish historical Neon billing attribution.
+- [x] Prepare an independent homepage mitigation (`d5eaba8`): one 12-item best-selling listing request and a scoped unavailable state that omits quick buy when the request fails. Lint, TypeScript and the focused rendered outage regression passed. The existing backend still materializes the full catalog for this one request; do not conflate reduced request count with a bounded database query.
+- [ ] Verify the homepage mitigation on a Vercel candidate before aliasing it. The approved read-only browse fallback and live recovery remain separate.
 - [ ] Restore a read-only storefront and implement bounded public queries and caching.
 - [ ] Validate and cut over to the isolated production database; monitor transfer and verify scheduled recovery.
 
