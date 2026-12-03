@@ -58,7 +58,8 @@ Deliver production hardening, sanitized catalog migration, infrastructure, CI/CD
 - [x] Observe Neon staging compute `Idle` at 0.25 CU after the last payment test, with no browser left open. The QStash US Free account allows 1,000 messages per day; its logs showed five staging messages delivered with no retries, each capped at two retries. This establishes headroom for the observed test traffic, not sustained public traffic.
 - [ ] Exercise post-commit publication interruption and recovery in isolation without modifying existing shopper rows, and record provider quota headroom. Verify production webhook credentials and routing independently of staging.
 - [x] Confirm Neon `production` is a distinct PostgreSQL 16 branch with zero `public` tables using a read-only query. Prepare fresh catalog run `run-20261203042356691-237d24f2` from the frozen source, with identical manifest/file digests and no staging approvals or import receipt. Read-only R2 reconciliation verified all 4,254 objects.
-- [x] Apply production schema migrations over the separately verified direct Neon endpoint. No Vercel project is connected. Use the production-bound run and fresh receipt for all subsequent release commands.
+- [x] Apply 22 production schema migrations over the separately verified direct Neon endpoint. Sync 60 categories, pass preflight, and import 686 products, 1,169 variants, 4,254 images and 2,230 category links under the fresh production receipt. Use this receipt for all subsequent release commands.
+- [x] Create separate `entrenar-api` and `entrenar-web` projects in Vercel Hobby and configure the base deployment settings with independent authentication secrets. No deployment, database binding, payment activation or custom domain yet.
 - [x] Deploy the frontend staging project `entrenar-web-staging` with API data sources. The catalog requires `NEXT_PUBLIC_CATALOG_API_BASE_URL`, which has no fallback. Backend CORS is restricted to the staging origin.
 - [ ] Resolve deployment design and confirm account/resource access.
 - [ ] Implement and independently review release changes.
@@ -72,7 +73,7 @@ Use a disposable, free-tier-only deployment and database containing synthetic fi
 
 ### Backend CI gate
 
-Resolve the five failing backend suites from GitHub Actions run `47035817538` before promotion. Keep command imports independent of runtime configuration until bootstrapping, supply the admin customers test module's guard dependencies locally, and reconcile the cutover snapshot's model coverage with the scheduler and showcase reset additions. Keep real deployment credentials out of CI. Validate the affected suites and confirm a green CI run for the candidate.
+Resolved the five failing backend suites from GitHub Actions run `47035817538` in `31eb28f`. Real commands still bootstrap runtime configuration, test fixtures supply guard dependencies, and cutover preserves scheduler/reset rows and blocks deletion of catalog objects referenced by a sealed baseline. The focused checks and independent review passed; CI run `47040470893` passed both jobs without deployment credentials.
 
 Run focused tests on the feature branch and repository pre-PR checks targeting `main`. In isolated infrastructure verify schema constraints, catalog reconciliation, backup restore, private-owner and demo access, Sandbox checkout on desktop/mobile, webhook processing, expiry and compensation, reset concurrency, and observed Neon idle compute. Record results and rollback evidence before promotion.
 
