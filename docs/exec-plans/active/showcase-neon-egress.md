@@ -98,3 +98,25 @@ Deployed commit `f9812ca` from `fix/catalog-query-egress`. No pending migrations
 ## Final Implementation Outcome
 
 Cut over to `EntrenAR-prod` with bounded catalog queries and a 300-second public read cache. Monitoring of transfer and scheduled recovery remains open.
+
+## Description sanitization and untracked-stock quantity (2026-12-03)
+
+Branch `fix/catalog-description-sanitize`. Policy and entry points: `backend/src/modules/catalog/description-sanitizer.ts`, used by the scraper, catalog import and promotion extract.
+
+Data remediation (`showcase:resanitize-descriptions`) was applied to Neon `EntrenAR-prod` (fingerprint `e656b719…`) with the direct owner URL:
+
+- Dry-run and apply: 686 scanned, 427 descriptions rewritten, 0 skipped as empty; 1,051,570 to 439,709 characters. Residue among changed rows: 15 injected comment/CSS blocks, 86 with `&nbsp;`.
+- Previous `(id, description)` values: `%LOCALAPPDATA%\entrenar-ops\backup\product-descriptions-2026-12-03T14-48-26-431Z.json` (SHA-256 `43404F37…B585F1`).
+- Only `Product.description` is written, so the stock seal (IDs and tracked quantities) and the CRM completion marker and graph digest (which exclude `Product`) stay valid. The marker's `baselineDigest` is historical release evidence and no longer matches a fresh `readBaseline`; it is not recomputed once the marker exists.
+- Disposable PostgreSQL 17 rehearsal with the 686 frozen descriptions: same 427 changes, every other `Product` column and all variants hash-identical, second dry-run 0 changes.
+- Live check: `www.entrenar.shop` pages for `ena-creatina-micronizada-300-grs` and `ena-whey-protein-true-made-2-05-lb` returned 200 without `@import` or injected markers. Direct API GETs from the operator machine returned 403 (Vercel Security Checkpoint).
+
+Untracked stock keeps `Number.MAX_SAFE_INTEGER` in data; selectors, cart additions and updates cap it at 99.
+
+Validation: backend `tsc`, build and 298 catalog unit tests passed (18 skipped); root `tsc` and ESLint on changed files passed. `verify:frontend-acceptance` stops at `catalog-fallback.harness.tsx`, also on the unchanged base: the Windows CRLF checkout changes the snapshot hash (the LF-normalized hash matches). The other harnesses passed.
+
+Pending:
+
+- Deploy `entrenar-api` and `entrenar-web` (no migrations, no environment changes). The data fix is already live.
+- The read-only fallback snapshot `src/lib/api/catalog/storefront-snapshot.json` on `fix/showcase-static-storefront` still holds the injected blocks. Regenerate it with `scripts/generate-storefront-snapshot.ts` after this sanitizer is merged there, before reactivating that fallback.
+- Admin product create/update still stores `description` without this sanitizer, although the product spec requires sanitization before persistence.
