@@ -78,7 +78,7 @@ Next.js UI -> frontend API adapter -> NestJS controller -> service -> Prisma -> 
 
 ## Calidad y alcance
 
-El frontend mantiene compatibilidad mock para desarrollo y harnesses, pero las operaciones autoritativas de negocio pertenecen al backend. No se implementan todavía integraciones completas con MercadoPago, recomendaciones AI, reviews, búsqueda fuzzy avanzada ni soporte multi-moneda.
+El frontend mantiene compatibilidad mock para desarrollo y harnesses, pero las operaciones autoritativas de negocio pertenecen al backend. El showcase público en `https://entrenar.shop` cobra solo con Mercado Pago Sandbox (tarjetas de prueba); la API está en `https://entrenar-api.vercel.app`. EntrenAR no recibe los datos crudos de la tarjeta. No se implementan todavía recomendaciones AI, reviews, búsqueda fuzzy avanzada ni soporte multi-moneda.
 
 ## English
 
@@ -131,4 +131,4 @@ Next.js UI -> frontend API adapter -> NestJS controller -> service -> Prisma -> 
 
 ## Scope
 
-The frontend keeps mock compatibility for development and harnesses, while authoritative business operations belong to the backend. Full MercadoPago integration, AI recommendations, reviews, advanced fuzzy search, and multi-currency support are not implemented yet.
+The frontend keeps mock compatibility for development and harnesses, while authoritative business operations belong to the backend. The public showcase at `https://entrenar.shop` accepts Mercado Pago Sandbox checkout only (test cards); the API is `https://entrenar-api.vercel.app`. EntrenAR does not receive raw card data. AI recommendations, reviews, advanced fuzzy search, and multi-currency support are not implemented yet.
