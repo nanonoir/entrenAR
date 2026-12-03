@@ -20,27 +20,46 @@ import { SALE_COMMAND, type CreateManualSale } from "../sales/sales.schemas";
 import { transitionSale, type SaleState, type SaleStatePatch } from "../sales/sales.state-machine";
 import { abandonedCartInclude, toAbandonedCartDetailDto } from "../abandoned-carts/abandoned-carts.mapper";
 import type { Baseline, FaultPoint } from "./crm-showcase.service";
-import { compareId, digest, SHOWCASE_COUNTS, SHOWCASE_NAMESPACE, type Scenario, type ScenarioOrder } from "./scenario";
+import { compareId, COMPLETION_ID, digest, SHOWCASE_COUNTS, SHOWCASE_NAMESPACE, type Scenario, type ScenarioOrder } from "./scenario";
 
 const DAY = 86_400_000;
 const FIRST_NAMES = ["Lucía", "Mateo", "Valentina", "Nicolás", "Camila", "Joaquín", "Sofía", "Tomás", "Martina", "Agustín"];
 const LAST_NAMES = ["Pereyra", "Giménez", "Romero", "Álvarez", "Acosta", "Benítez", "Medina", "Castro", "Rojas", "Molina"];
 type Variant = Prisma.ProductVariantGetPayload<{ include: { product: { include: { categories: true } } } }>;
-interface WriterEvidence { initialBalances: Record<string, number | null>; manifestDigest: string; }
+interface WriterEvidence { initialBalances: Record<string, number | null>; manifestDigest: string; graphDigest: string; }
 interface Timeline { state: SaleState; patch: SaleStatePatch; paymentStatus: PaymentStatus; history: Prisma.OrderHistoryUncheckedCreateInput[]; restore: boolean; }
+
+const HISTORICAL_PAYMENT_METHOD_ID = "mercado-pago";
+const HISTORICAL_PAYMENT_OPTION_ID = "mp-instant";
+
+/**
+ * CLI-only projection for the Neon release: the active Mercado Pago row is offered to the quote seam without
+ * runtime credentials or a ConfigService. It is never registered with Nest and the public rules stay fail-closed.
+ */
+export class HistoricalPaymentRules extends CheckoutPaymentRules {
+  protected override mercadoPagoConfigured(): boolean { return true; }
+}
+
+export interface HistoricalWriterOptions {
+  /** Neon release only: project the approved Mercado Pago row and write provider-less historical payments. */
+  historicalPayment?: boolean;
+}
 
 export class HistoricalWriter {
   private readonly inventory: InventoryRepository;
   private readonly quote: CheckoutQuoteService;
   private readonly snapshots: CheckoutSnapshotBuilder;
   private readonly catalog: CatalogRepository;
-  constructor(prisma: PrismaService) {
+  private readonly historicalPayment: boolean;
+  constructor(prisma: PrismaService, options: HistoricalWriterOptions = {}) {
+    this.historicalPayment = options.historicalPayment === true;
     this.inventory = new InventoryRepository(prisma);
     const checkout = new CheckoutRepository(prisma, this.inventory);
     this.catalog = new CatalogRepository(prisma);
     const commerce = new CommerceRepository(prisma);
-    this.quote = new CheckoutQuoteService(checkout, this.catalog, commerce);
-    this.snapshots = new CheckoutSnapshotBuilder(checkout, new CheckoutPaymentRules(commerce));
+    const rules = this.historicalPayment ? new HistoricalPaymentRules(commerce) : new CheckoutPaymentRules(commerce);
+    this.quote = new CheckoutQuoteService(checkout, this.catalog, commerce, undefined, undefined, rules);
+    this.snapshots = new CheckoutSnapshotBuilder(checkout, rules);
   }
 
   async write(tx: Prisma.TransactionClient, scenario: Scenario, baseline: Baseline, testFault?: (point: FaultPoint) => void): Promise<WriterEvidence> {
@@ -132,8 +151,11 @@ export class HistoricalWriter {
       });
       throw new Error(`Showcase changed unauthorized catalog fields: ${[...new Set(changed)].join(", ")}.`);
     }
-    const generated = await generatedSnapshot(tx);
-    return { initialBalances, manifestDigest: digest(generated) };
+    const graph = await generatedGraph(tx);
+    const generated = { ...graph };
+    const catalog = await catalogSnapshot(tx);
+    for (const table of ["Product", "ProductVariant"]) generated[table] = (catalog[table] ?? []).sort((a, b) => compareId(String(a.id), String(b.id)));
+    return { initialBalances, manifestDigest: digest(generated), graphDigest: digestGeneratedGraph(graph) };
   }
 
   private async calculate(tx: Prisma.TransactionClient, scenario: Scenario, variant: Variant, index: number, at: Date, pickup: boolean, couponCode?: string) {
@@ -145,7 +167,12 @@ export class HistoricalWriter {
     const shipping = [...options.shippingOptions].sort((a, b) => compareId(a.id, b.id))[0];
     const point = [...options.pickupPoints].sort((a, b) => compareId(a.id, b.id))[0];
     if (!method || !shipping || !point) throw new Error("Showcase commerce configuration is insufficient for shipping, pickup or payment.");
-    const input = checkoutCompleteRequestSchema.parse({ ...discovery, customer, idempotencyKey: scenario.id("unused-idempotency", index), paymentMethodId: method.id, paymentOptionId: [...method.options].sort((a, b) => compareId(a.id, b.id))[0]!.id, ...(pickup ? { pickupPointId: point.id, deliveryType: "pickup" } : { shippingMethodId: shipping.id, deliveryType: "shipping" }), ...(couponCode ? { couponCode } : {}) });
+    // Release profile: exactly the configured Mercado Pago option; anything else means the commerce profile drifted.
+    if (this.historicalPayment && (options.paymentMethods.length !== 1 || method.id !== HISTORICAL_PAYMENT_METHOD_ID || method.selectedOptionId !== HISTORICAL_PAYMENT_OPTION_ID || !method.options.some((option) => option.id === HISTORICAL_PAYMENT_OPTION_ID))) {
+      throw new Error("Showcase release requires only Mercado Pago with its configured mp-instant option.");
+    }
+    const paymentOptionId = this.historicalPayment ? HISTORICAL_PAYMENT_OPTION_ID : [...method.options].sort((a, b) => compareId(a.id, b.id))[0]!.id;
+    const input = checkoutCompleteRequestSchema.parse({ ...discovery, customer, idempotencyKey: scenario.id("unused-idempotency", index), paymentMethodId: method.id, paymentOptionId, ...(pickup ? { pickupPointId: point.id, deliveryType: "pickup" } : { shippingMethodId: shipping.id, deliveryType: "shipping" }), ...(couponCode ? { couponCode } : {}) });
     const calculation = await this.quote.calculateQuote(tx, cart, input, undefined, at, true);
     calculation.quoteId = scenario.id("quote", index);
     return { calculation, cart, input };
@@ -199,6 +226,16 @@ export class HistoricalWriter {
     }
   }
 
+  /** A generated paid or pending row is not a provider order: no linkage, attempts, inbox entries or scheduled work. */
+  private async verifyProviderlessPayments(tx: Prisma.TransactionClient, orders: { payment: { paymentMethodId: string; paymentOptionId: string | null; provider: unknown; activeAttemptId: string | null; retryUntil: Date | null } | null }[]): Promise<void> {
+    if (await tx.paymentAttempt.count() !== 0 || await tx.paymentNotification.count() !== 0 || await tx.scheduledWork.count() !== 0) throw new Error("Showcase historical payments must not create provider processing state.");
+    for (const { payment } of orders) {
+      if (!payment || payment.paymentMethodId !== HISTORICAL_PAYMENT_METHOD_ID || payment.paymentOptionId !== HISTORICAL_PAYMENT_OPTION_ID || payment.provider !== null || payment.activeAttemptId !== null || payment.retryUntil !== null) {
+        throw new Error("Showcase historical payment carries provider linkage or an unexpected option.");
+      }
+    }
+  }
+
   private async verifyGraph(tx: Prisma.TransactionClient, scenario: Scenario): Promise<void> {
     const namespace = { id: { startsWith: SHOWCASE_NAMESPACE } };
     if (await tx.customer.count({ where: namespace }) !== SHOWCASE_COUNTS.customers ||
@@ -210,6 +247,7 @@ export class HistoricalWriter {
     }
     const orders = await tx.order.findMany({ where: { id: { startsWith: SHOWCASE_NAMESPACE } }, include: { items: true, payment: true, checkoutSession: { include: { cart: { include: { items: true } } } } } });
     if (orders.length !== SHOWCASE_COUNTS.orders) throw new Error("Showcase order count failed.");
+    if (this.historicalPayment) await this.verifyProviderlessPayments(tx, orders);
     for (const order of orders) {
       const subtotal = order.items.reduce((sum, item) => sum.add(item.lineSubtotal), new Prisma.Decimal(0));
       if (!subtotal.equals(order.subtotal) || !subtotal.sub(order.discountAmount).add(order.shippingCost).equals(order.total) || !order.payment?.amount.equals(order.total) || order.createdAt > scenario.input.referenceDate) throw new Error("Showcase commercial totals failed.");
@@ -295,13 +333,22 @@ async function catalogSnapshot(tx: Prisma.TransactionClient): Promise<Baseline> 
 export function catalogStructure(catalog: Baseline): Baseline {
   return Object.fromEntries(Object.entries(catalog).map(([table, rows]) => [table, rows.map((row) => Object.fromEntries(Object.entries(row).filter(([key]) => !(table === "Product" && ["isFeatured", "isBestSeller"].includes(key) || table === "ProductVariant" && key === "quantity")))).sort((a, b) => compareId(JSON.stringify(a), JSON.stringify(b)))]));
 }
-async function generatedSnapshot(tx: Prisma.TransactionClient): Promise<Baseline> {
+export async function generatedGraph(tx: Prisma.TransactionClient): Promise<Baseline> {
   const result: Baseline = {};
+  // Writer-owned identities cover the generated rows, not subsequent visitor traffic or stock reconciliation.
   for (const table of ["Customer", "CustomerAddress", "Supplier", "PurchaseOrder", "PurchaseOrderItem", "Coupon", "CouponHistory", "CouponRedemption", "Cart", "CartItem", "CheckoutSession", "CheckoutSessionHistory", "Order", "OrderItem", "OrderPayment", "OrderHistory", "InventoryHistory"]) {
-    const rows = await tx.$queryRawUnsafe<{ row: Record<string, unknown> }[]>(`SELECT row_to_json(t) AS row FROM public."${table}" t WHERE id LIKE 'crm-showcase:%' ORDER BY id`);
+    const rows = await tx.$queryRaw<{ row: Record<string, unknown> }[]>`
+      SELECT row_to_json(t) AS row FROM ${Prisma.raw(`public."${table}"`)} t
+      WHERE id LIKE ${`${SHOWCASE_NAMESPACE}%`} AND id <> ${COMPLETION_ID} ORDER BY id`;
     result[table] = rows.map(({ row }) => row);
   }
-  const catalog = await catalogSnapshot(tx);
-  for (const table of ["Product", "ProductVariant"]) result[table] = (catalog[table] ?? []).sort((a, b) => compareId(String(a.id), String(b.id)));
   return result;
+}
+
+export function digestGeneratedGraph(graph: Baseline): string {
+  return digest({
+    ...graph,
+    // Live checkouts may redeem these coupons without changing the historical redemptions.
+    Coupon: graph.Coupon?.map(({ usageCount: _usage, updatedAt: _updated, ...row }) => row),
+  });
 }

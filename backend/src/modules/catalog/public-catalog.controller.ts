@@ -36,6 +36,14 @@ export class PublicCatalogController {
     return this.catalogQueries.publicProducts(query);
   }
 
+  @Get("products/:publicSlug/related")
+  @ApiOperation({ summary: "List a few available products related to a visible product" })
+  @ApiOkResponse({ description: "Bounded related product collection." })
+  @ApiNotFoundResponse({ description: "NOT_FOUND", type: ApiErrorResponseDto })
+  async related(@Param("publicSlug", new ZodValidationPipe(identifierSchema)) publicSlug: string) {
+    return this.catalogQueries.publicRelatedProducts(publicSlug);
+  }
+
   @Get("products/:publicSlug")
   @ApiOperation({ summary: "Get a visible storefront product by its public URL slug" })
   @ApiOkResponse({ description: "Public product detail projection." })

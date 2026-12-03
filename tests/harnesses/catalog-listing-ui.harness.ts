@@ -45,6 +45,7 @@ function repository(
     getPublicCategories: async () => categoryResult,
     getPublicListing: async (query) => { queries.push(query); return listingResult; },
     getPublicProductBySlug: async () => ({ data: null, status: "empty" }),
+    getPublicRelatedProducts: async () => ({ data: [], status: "empty" }),
     getPublicProducts: async () => ({ data: [], status: "empty" }),
   };
 }

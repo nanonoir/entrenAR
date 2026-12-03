@@ -200,7 +200,7 @@ export class RunStore {
     await this.writeImmutable(runId, "source.json", source); await this.writeImmutable(runId, "taxonomy.json", taxonomy); await this.writeImmutable(runId, "products.json", manifest);
     return this.transition(runId, RUN_STATUS.SNAPSHOT_FROZEN, { sourceSha256: digest(source), taxonomySha256: digest(taxonomy), manifestSha256: digest(manifest), extractionWindow: { ...(current.extractionWindow ?? { startedAt: current.createdAt }), endedAt: new Date().toISOString() }, stages: { ...current.stages, snapshotFreeze: "ok" } });
   }
-  async freezePreparation(runId: string, files: Readonly<Record<"source.json" | "taxonomy.json" | "categories.json" | "products.json" | "inventory.json" | "report.md", Uint8Array | string>>, inventory: readonly z.infer<typeof inventoryItemSchema>[], counts: Record<string, number>, endedAt = new Date().toISOString()): Promise<RunRecord> {
+  async freezePreparation(runId: string, files: Readonly<Record<"source.json" | "taxonomy.json" | "categories.json" | "products.json" | "inventory.json" | "report.md", Uint8Array | string>>, inventory: readonly z.infer<typeof inventoryItemSchema>[], counts: Record<string, number>, endedAt = new Date().toISOString(), options: { r2DestinationFingerprint?: string; results?: Record<string, unknown> } = {}): Promise<RunRecord> {
     const current = await this.load(runId);
     if (current.status !== RUN_STATUS.EXTRACTING) throw new Error("Run must be extracting before preparation freeze.");
     const hashes = Object.fromEntries(Object.entries(files).map(([name, payload]) => [name, digest(payload)]));
@@ -212,7 +212,8 @@ export class RunStore {
         extractionWindow: { ...(current.extractionWindow ?? { startedAt: current.createdAt }), endedAt },
         blockers: ["HANDOFF_REQUIRED"],
         stages: { ...current.stages, snapshotFreeze: "ok", taxonomy: "ok", localAssets: "ok", exactSet: "ok", manifest: "ok" },
-        results: { ...current.results, preparationStatus: "NOT_READY" },
+        ...(options.r2DestinationFingerprint ? { r2DestinationFingerprint: options.r2DestinationFingerprint } : {}),
+        results: { ...current.results, ...options.results, preparationStatus: "NOT_READY" },
       });
       return await this.transition(runId, RUN_STATUS.ASSETS_VALIDATED, { stages: { ...frozen.stages, localAssets: "ok", exactSet: "ok" } });
     } catch (error) {

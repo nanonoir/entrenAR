@@ -38,6 +38,10 @@ export const SNAPSHOT_MODELS: readonly ModelDefinition[] = [
   { name: "OrderHistory", primaryKey: ["id"] }, { name: "Supplier", primaryKey: ["id"] },
   { name: "PurchaseOrder", primaryKey: ["id"] }, { name: "PurchaseOrderItem", primaryKey: ["id"] },
   { name: "CheckoutIdempotencyKey", primaryKey: ["id"] }, { name: "CouponRedemption", primaryKey: ["id"] },
+  { name: "ScheduledWork", primaryKey: ["id"] },
+  { name: "ShowcaseResetDay", primaryKey: ["operationalDate"] },
+  { name: "ShowcaseStockBaseline", primaryKey: ["id"] },
+  { name: "ShowcaseStockBaselineRow", primaryKey: ["baselineId", "variantId"] },
 ];
 
 interface RawRow {

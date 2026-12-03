@@ -2,6 +2,7 @@ import { Inject, Injectable, Optional } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 
 import type { AppConfig, MercadoPagoConfig } from "../../../config/app.config";
+import { isShowcaseMode, showcaseAllowsNewCardPayments, showcaseHasPinnedAccessToken } from "../../../config/showcase.policy";
 import {
   MERCADOPAGO_ERROR_CATEGORY,
   MERCADOPAGO_MAX_SEARCH_LIMIT,
@@ -79,6 +80,15 @@ export class MercadoPagoHttpOrdersAdapter implements MercadoPagoOrdersPort {
     options: { body?: unknown; deviceId?: string; idempotencyKey?: string; uncertainOnFailure?: boolean },
   ): Promise<unknown> {
     const config = this.requireConfig();
+    const showcase = isShowcaseMode({ showcaseMode: this.configService.get("showcaseMode", { infer: true }) });
+    // Recovery reads can continue with the pinned token even when new submissions are disabled.
+    if (showcase && !(method === "GET" ? showcaseHasPinnedAccessToken(config) : showcaseAllowsNewCardPayments(config))) {
+      throw new MercadoPagoOrdersError("Mercado Pago Sandbox credentials are not verified for this showcase operation.", {
+        category: MERCADOPAGO_ERROR_CATEGORY.AUTH,
+        providerCode: "showcase_sandbox_not_verified",
+      });
+    }
+
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), MERCADOPAGO_REQUEST_TIMEOUT_MS);
     const uncertain = options.uncertainOnFailure ?? false;
@@ -92,6 +102,7 @@ export class MercadoPagoHttpOrdersAdapter implements MercadoPagoOrdersPort {
     if (options.deviceId !== undefined) headers["X-meli-session-id"] = options.deviceId;
 
     let response: Response;
+    let payload: unknown;
     try {
       response = await this.fetchFunction(`${MERCADOPAGO_API_ORIGIN}${path}`, {
         body: options.body === undefined ? undefined : JSON.stringify(options.body),
@@ -100,6 +111,8 @@ export class MercadoPagoHttpOrdersAdapter implements MercadoPagoOrdersPort {
         redirect: "error",
         signal: controller.signal,
       });
+      payload = await readJson(response);
+      controller.signal.throwIfAborted();
     } catch (error) {
       const timedOut = controller.signal.aborted;
       throw new MercadoPagoOrdersError(
@@ -109,8 +122,6 @@ export class MercadoPagoHttpOrdersAdapter implements MercadoPagoOrdersPort {
     } finally {
       clearTimeout(timer);
     }
-
-    const payload = await readJson(response);
 
     if (!response.ok) {
       // Failed card payments answer 4xx with the full order (status "failed") in `data`: that is an outcome, not an HTTP error.

@@ -46,7 +46,7 @@ The reset MUST preserve `RefreshSessionType.ADMIN` and `RefreshSessionType.CUSTO
 
 ### Requirement: Bounded Operational Reporting
 
-Each run MUST emit bounded, secret-free timing, outcome, fixture-family, created/updated/preserved-count, lock, and failure-category reporting. Successful normal-load runs SHOULD finish within 30 seconds.
+Each run MUST emit bounded, secret-free timing, outcome, fixture-family, created/updated/preserved-count, lock, and failure-category reporting. The inventory family MUST report divergent targets deferred by the [inventory reconciliation rule](../inventory-sales-transactions/spec.md#requirement-showcase-canonical-stock-reconciliation) separately from unchanged targets. Successful normal-load runs SHOULD finish within 30 seconds.
 
 #### Scenario: Observable outcome
 - GIVEN a reset succeeds, fails, or finds a held lock

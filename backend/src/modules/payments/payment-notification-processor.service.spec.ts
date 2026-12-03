@@ -3,12 +3,14 @@ import { PaymentNotificationStatus } from "../../generated/prisma/enums";
 import { MercadoPagoOrdersError, type MercadoPagoOrder } from "./mercadopago/mercadopago-orders.port";
 import {
   NOTIFICATION_MAX_PROCESS_ATTEMPTS,
+  NOTIFICATION_LEASE_SECONDS,
   PaymentNotificationProcessorService,
   notificationBackoffMs,
 } from "./payment-notification-processor.service";
 import type { PaymentReducerService } from "./payment-reducer.service";
 import type { PaymentsRepository } from "./payments.repository";
 import type { PaymentsTransaction } from "./payments-transaction";
+import { CRON_INBOX_LEASE_SECONDS } from "./scheduling/payment-cron-fallback.service";
 
 const DB_NOW = new Date("2026-10-21T12:00:00.000Z");
 
@@ -46,22 +48,54 @@ function harness(row: { processAttempts?: number; resourceId?: string; topic?: s
     transactions as unknown as PaymentsTransaction,
     port,
   );
-  return { port, reducer, repository, service, transactions, updateMany };
+  return { port, prisma, reducer, repository, service, transactions, updateMany };
 }
 
 const lastStatus = (updateMany: jest.Mock) => updateMany.mock.calls.at(-1)![0].data;
 
 describe("PaymentNotificationProcessorService", () => {
+  it("claims just one inbox row and returns a deferred claim without spending an attempt or reading the provider", async () => {
+    const { port, prisma, service, updateMany } = harness();
+    await expect(service.processDueOne(() => {
+      expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+      return false;
+    }, CRON_INBOX_LEASE_SECONDS)).resolves.toBe("deferred");
+    expect(prisma.$queryRaw).toHaveBeenCalledWith(expect.objectContaining({ values: [CRON_INBOX_LEASE_SECONDS, 1] }));
+    expect(port.getOrder).not.toHaveBeenCalled();
+    expect(updateMany).toHaveBeenCalledWith({
+      data: { leaseUntil: null, processAttempts: { decrement: 1 }, status: PaymentNotificationStatus.PENDING },
+      where: { id: "n1", leaseFence: 1, status: PaymentNotificationStatus.PROCESSING },
+    });
+  });
+
   it("associates by provider order id, reduces once and marks the row processed under its fence", async () => {
     const h = harness();
     h.repository.attemptByProviderOrderId.mockResolvedValue({ id: "attempt-1", payment: { orderId: "order-1" } });
 
     await expect(h.service.processById("n1")).resolves.toBe("processed");
 
+    expect(h.prisma.$queryRaw).toHaveBeenCalledWith(expect.objectContaining({ values: [NOTIFICATION_LEASE_SECONDS, "n1", 1] }));
     expect(h.port.getOrder).toHaveBeenCalledWith("ORD1");
     expect(h.reducer.applyObservation).toHaveBeenCalledWith("attempt-1", expect.objectContaining({ id: "ORD1" }));
     expect(lastStatus(h.updateMany)).toMatchObject({ attemptId: "attempt-1", status: PaymentNotificationStatus.PROCESSED });
     expect(h.updateMany.mock.calls.at(-1)![0].where).toMatchObject({ leaseFence: 1, status: PaymentNotificationStatus.PROCESSING });
+  });
+
+  it("preserves the periodic lease and the cron retry schedule", async () => {
+    const { prisma, service, updateMany } = harness({ processAttempts: 2 });
+    prisma.$queryRaw.mockResolvedValueOnce([]);
+    await expect(service.processDue(5)).resolves.toEqual([]);
+    expect(prisma.$queryRaw).toHaveBeenNthCalledWith(1, expect.objectContaining({ values: [NOTIFICATION_LEASE_SECONDS, 5] }));
+
+    await expect(service.processDueOne(() => true, CRON_INBOX_LEASE_SECONDS)).resolves.toBe("retry");
+    expect(updateMany).toHaveBeenCalledWith({
+      data: {
+        leaseUntil: null,
+        nextRunAt: new Date(DB_NOW.getTime() + notificationBackoffMs(2)),
+        status: PaymentNotificationStatus.PENDING,
+      },
+      where: { id: "n1", leaseFence: 1, status: PaymentNotificationStatus.PROCESSING },
+    });
   });
 
   it("associates a webhook that beats the dispatch result through the external reference and one candidate", async () => {
@@ -121,6 +155,54 @@ describe("PaymentNotificationProcessorService", () => {
   });
 
   describe("chargebacks and fraud alerts", () => {
+    it("keeps a slow cron chargeback exclusive past 30 seconds through the final fenced write", async () => {
+      jest.useFakeTimers({ now: DB_NOW });
+      try {
+        const h = harness({ topic: "topic_chargebacks_wh" });
+        const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+        const row = { id: "n1", leaseFence: 1, processAttempts: 1, resourceId: "ORD1", topic: "topic_chargebacks_wh" };
+        let leaseUntil: number | undefined;
+        h.prisma.$queryRaw.mockImplementation(async (query: { values: [number, ...unknown[]] }) => {
+          // Model the SQL reclaim condition using the actual bound lease duration.
+          if (leaseUntil !== undefined && leaseUntil >= Date.now()) return [];
+          leaseUntil = Date.now() + query.values[0] * 1_000;
+          return [row];
+        });
+        h.port.getOrder.mockImplementation(async () => {
+          await wait(9_500);
+          return observation({ chargebacks: [{ id: "cb1", status: "in_process" }] });
+        });
+        h.repository.attemptByProviderOrderId.mockImplementation(async () => {
+          await wait(500);
+          return { id: "attempt-1", payment: { orderId: "order-1" } };
+        });
+        h.reducer.applyObservation.mockImplementation(async () => { await wait(13_000); });
+        h.transactions.run.mockImplementation(async () => { await wait(13_000); });
+        h.updateMany.mockImplementation(async () => {
+          await wait(3_000);
+          expect(Date.now()).toBeLessThan(leaseUntil!);
+          return { count: 1 };
+        });
+
+        const pending = h.service.processDueOne(() => true, CRON_INBOX_LEASE_SECONDS);
+        await jest.advanceTimersByTimeAsync(31_000);
+        expect(h.transactions.run).toHaveBeenCalledTimes(1);
+        await expect(h.service.processById("n1")).resolves.toBe("skipped");
+        expect(h.port.getOrder).toHaveBeenCalledTimes(1);
+        await jest.runAllTimersAsync();
+
+        expect(Date.now() - DB_NOW.getTime()).toBe(39_000);
+        expect(leaseUntil! - DB_NOW.getTime()).toBe(60_000);
+        await expect(pending).resolves.toBe("processed");
+        expect(h.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+          data: expect.objectContaining({ leaseUntil: null, status: PaymentNotificationStatus.PROCESSED }),
+          where: { id: "n1", leaseFence: 1, status: PaymentNotificationStatus.PROCESSING },
+        }));
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
     it("quarantines non-Orders resource ids without any provider call or hold", async () => {
       const h = harness({ resourceId: "1234567890", topic: "topic_chargebacks_wh" });
       await expect(h.service.processById("n1")).resolves.toBe("quarantined");

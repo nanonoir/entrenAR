@@ -11,7 +11,9 @@ import {
 } from "@nestjs/swagger";
 import type { Request } from "express";
 
+import { DemoRead } from "../../common/auth/demo-access";
 import type { AccessTokenPayload } from "../../common/auth/jwt-authentication.guard";
+import { dataScopeFor } from "../crm-showcase/demo-scope";
 import { ApiErrorResponseDto } from "../../common/errors/api-error-response.dto";
 import { ROLE } from "../../common/guards/roles.guard";
 import { ZodValidationPipe } from "../../common/pipes/zod-validation.pipe";
@@ -57,11 +59,13 @@ export class InventoryController {
   }
 
   @Get("history")
+  @DemoRead()
   @ApiOperation({ summary: "List immutable inventory history" })
   @ApiOkResponse({ description: "Paginated inventory history compatible with the CRM history view." })
   async history(
     @Query(new ZodValidationPipe(inventoryHistoryQuerySchema)) query: InventoryHistoryQuery,
+    @Req() request: RequestWithAuthenticatedUser,
   ) {
-    return this.inventoryService.history(query);
+    return this.inventoryService.history(query, dataScopeFor(request.user.adminAccess));
   }
 }

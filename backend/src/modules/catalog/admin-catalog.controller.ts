@@ -16,6 +16,7 @@ import { ApiErrorResponseDto } from "../../common/errors/api-error-response.dto"
 import { ROLE } from "../../common/guards/roles.guard";
 import { ZodValidationPipe } from "../../common/pipes/zod-validation.pipe";
 import { Roles } from "../auth/decorators/roles.decorator";
+import { DemoRead } from "../../common/auth/demo-access";
 import { CatalogSettingsService } from "./catalog-settings.service";
 import { toAdminCatalogCategory } from "./catalog.mapper";
 import { CatalogQueryService } from "./catalog-query.service";
@@ -69,6 +70,7 @@ export class AdminCatalogController {
   ) {}
 
   @Get("products")
+  @DemoRead()
   @ApiOperation({ summary: "List catalog products for administration" })
   @ApiOkResponse({ description: "Bounded, filtered admin product page.", type: CatalogPageDto })
   async products(@Query(new ZodValidationPipe(adminProductListQuerySchema)) query: AdminProductListQuery) {
@@ -105,6 +107,7 @@ export class AdminCatalogController {
   }
 
   @Get("products/:id")
+  @DemoRead()
   @ApiOperation({ summary: "Get one catalog product for administration" })
   @ApiOkResponse({ description: "Admin product projection." })
   @ApiNotFoundResponse({ description: "NOT_FOUND", type: ApiErrorResponseDto })
@@ -142,6 +145,7 @@ export class AdminCatalogController {
   }
 
   @Get("categories")
+  @DemoRead()
   @ApiOperation({ summary: "List the recursive admin category tree" })
   @ApiOkResponse({ description: "Recursive adjacency-list category collection." })
   async categories() {
@@ -189,6 +193,7 @@ export class AdminCatalogController {
   }
 
   @Get("catalog/settings")
+  @DemoRead()
   @ApiOperation({ summary: "Get catalog organization settings" })
   @ApiOkResponse({ description: "Persisted catalog settings." })
   async settings() {

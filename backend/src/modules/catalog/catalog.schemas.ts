@@ -6,6 +6,7 @@ import {
   CATALOG_STOCK_MODE,
   CATALOG_VISIBILITY,
 } from "./catalog.constants";
+import { sanitizeDescription } from "./description-sanitizer";
 
 const catalogVisibilityValues = Object.values(CATALOG_VISIBILITY) as [
   (typeof CATALOG_VISIBILITY)[keyof typeof CATALOG_VISIBILITY],
@@ -57,7 +58,8 @@ const productBaseSchema = z.object({
     { message: "categoryIds must not contain duplicates." },
   ),
   compareAtPrice: optionalMoneySchema,
-  description: z.string().trim().min(10).max(10_000),
+  // Bounded before parsing and again after, so a stored value is always accepted on the next edit.
+  description: z.string().max(10_000).transform(sanitizeDescription).pipe(z.string().min(10).max(10_000)),
   heightCm: optionalPositiveIntegerSchema,
   highlightSections: z.array(z.string().trim().min(1).max(500)).max(20).default([]),
   isBestSeller: z.boolean().default(false),
@@ -158,7 +160,11 @@ export const adminProductListQuerySchema = paginationSchema.extend({
   visibility: z.enum(catalogVisibilityValues).optional(),
 }).strict();
 
+/** Largest public page. Bigger valid requests are served at this size instead of failing. */
+export const PUBLIC_PRODUCT_PAGE_LIMIT = 48;
+
 export const publicProductListQuerySchema = paginationSchema.extend({
+  limit: paginationSchema.shape.limit.transform((limit) => Math.min(limit, PUBLIC_PRODUCT_PAGE_LIMIT)),
   brandSlug: optionalSlugSchema,
   brandSlugs: csvSlugSchema,
   categorySlug: optionalSlugSchema,

@@ -38,7 +38,7 @@ PostgreSQL Database (`127.0.0.1:5432/entrenar`)
 ### 3. Backend Architecture (`backend/src`)
 - Monolithic modular architecture using NestJS 11:
   - `modules/auth`: Customer and admin authentication, JWT tokens, and RBAC guards.
-  - `modules/catalog`: Public and administrative catalog queries, taxonomy, category trees, and product indexing.
+  - `modules/catalog`: Public and administrative catalog queries, taxonomy, category trees, and product indexing. Hosted showcase public listings use PostgreSQL-bounded queries (`public-catalog-read.ts`); the Next.js storefront caches anonymous reads for 300 s and can fall back to a committed snapshot when the API is unavailable.
   - `modules/inventory`: Stock tracking, warehouse management, and transactional balance.
   - `modules/orders`: Order creation, historical order snapshots, and order status transitions.
   - `modules/checkout`: Checkout session validation, price calculations, stock reservation, and idempotency.

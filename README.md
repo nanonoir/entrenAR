@@ -43,6 +43,18 @@ npm run db:migrate
 npm run db:seed
 ```
 
+### Migraciones de release
+
+Desde un checkout del release, fuera de la imagen de runtime, instalá la CLI de Prisma fijada por el lockfile y compilá el backend:
+
+```bash
+npm --prefix backend ci --include=dev
+DATABASE_URL=postgresql://build:build@localhost:5432/build npm --prefix backend run db:generate
+npm --prefix backend run build
+```
+
+Inyectá `DIRECT_DATABASE_URL` como secreto en el entorno de release y ejecutá `npm --prefix backend run db:migrate:deploy`. Usá la conexión **directa** de Neon (host `.neon.tech` sin `-pooler`, puerto 5432) para la base del release. Mantené `sslmode=require` y agregá `sslaccept=strict`; si la URL de Neon incluye `channel_binding=require`, conservalo. El [motor de migraciones de Prisma 7.6](https://github.com/prisma/prisma-engines/blob/7.6.0/quaint/src/connector/postgres/url.rs) usa ese par para exigir TLS y verificar el certificado; no interpreta `sslmode=verify-full`. No se aceptan otros parámetros ni se usa `DATABASE_URL` como respaldo. El backend en runtime sigue usando su `DATABASE_URL` con pool.
+
 ## Arquitectura
 
 ```text
@@ -66,7 +78,7 @@ Next.js UI -> frontend API adapter -> NestJS controller -> service -> Prisma -> 
 
 ## Calidad y alcance
 
-El frontend mantiene compatibilidad mock para desarrollo y harnesses, pero las operaciones autoritativas de negocio pertenecen al backend. No se implementan todavía integraciones completas con MercadoPago, recomendaciones AI, reviews, búsqueda fuzzy avanzada ni soporte multi-moneda.
+El frontend mantiene compatibilidad mock para desarrollo y harnesses, pero las operaciones autoritativas de negocio pertenecen al backend. El showcase público en `https://entrenar.shop` cobra solo con Mercado Pago Sandbox (tarjetas de prueba); la API está en `https://entrenar-api.vercel.app`. EntrenAR no recibe los datos crudos de la tarjeta. No se implementan todavía recomendaciones AI, reviews, búsqueda fuzzy avanzada ni soporte multi-moneda.
 
 ## English
 
@@ -119,4 +131,4 @@ Next.js UI -> frontend API adapter -> NestJS controller -> service -> Prisma -> 
 
 ## Scope
 
-The frontend keeps mock compatibility for development and harnesses, while authoritative business operations belong to the backend. Full MercadoPago integration, AI recommendations, reviews, advanced fuzzy search, and multi-currency support are not implemented yet.
+The frontend keeps mock compatibility for development and harnesses, while authoritative business operations belong to the backend. The public showcase at `https://entrenar.shop` accepts Mercado Pago Sandbox checkout only (test cards); the API is `https://entrenar-api.vercel.app`. EntrenAR does not receive raw card data. AI recommendations, reviews, advanced fuzzy search, and multi-currency support are not implemented yet.

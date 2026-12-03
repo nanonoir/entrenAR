@@ -53,7 +53,14 @@ export interface CardPlacement {
   orderId: string;
 }
 
+/** Admission cut and, for durable scheduling, the pre-admitted attempt identity. */
+export interface CardPlacementAdmission {
+  assertCut(transaction: TransactionClient): Promise<void>;
+  attemptId?: string;
+}
+
 const CARD_IDEMPOTENCY_PREFIX = "mp-card:";
+const CARD_PREFLIGHT_COMPLETE = Symbol("card_preflight_complete");
 
 @Injectable()
 export class CheckoutCompletionService {
@@ -106,6 +113,30 @@ export class CheckoutCompletionService {
     });
   }
 
+  /** Checks replays and placement conflicts before spending a broker publication. Cart preparation is rolled back. */
+  async preflightCardOrder(
+    input: CheckoutCardPaymentRequest,
+    actor: CheckoutActorContext | undefined,
+    snapshotOperations: CheckoutCompletionSnapshotOperations,
+  ): Promise<CardPlacement | null> {
+    const { completeInput, requestHash, storedKey } = this.cardIntent(input, actor);
+    try {
+      return await this.checkoutRepository.transaction(async (transaction) => {
+        const ownerKey = await this.ownerKeyForCompletion(transaction, completeInput, actor);
+        const existing = await this.checkoutRepository.idempotencyByOwnerAndKey(transaction, ownerKey, storedKey);
+        if (existing) return this.replayCard(existing, requestHash);
+
+        const { calculation, now, resolution } = await this.prepareOrder(transaction, completeInput, actor, true);
+        await snapshotOperations.createOrderInput(transaction, calculation, resolution, completeInput, actor, now);
+        // Cart resolution can create a session, hand it off or replace items. None of that may commit here.
+        throw CARD_PREFLIGHT_COMPLETE;
+      });
+    } catch (error) {
+      if (error === CARD_PREFLIGHT_COMPLETE) return null;
+      throw error;
+    }
+  }
+
   /**
    * Places a Mercado Pago card order: the same atomic placement as `complete`, plus the first SUBMITTING payment
    * attempt, but the cart and session stay untouched until the payment outcome finalizes them.
@@ -114,19 +145,9 @@ export class CheckoutCompletionService {
     input: CheckoutCardPaymentRequest,
     actor: CheckoutActorContext | undefined,
     snapshotOperations: CheckoutCompletionSnapshotOperations,
+    admission?: CardPlacementAdmission,
   ): Promise<CardPlacement> {
-    this.assertActor(actor);
-    if (!actor?.userId && !input.sessionToken) throw this.invalidSession();
-
-    const { card, deviceId: _deviceId, ...selection } = input;
-    const completeInput: CheckoutCompleteRequest = { ...selection, paymentMethodId: CHECKOUT_PAYMENT_METHOD.MERCADO_PAGO };
-    const { idempotencyKey, sessionToken: _sessionToken, ...intent } = selection;
-    const requestHash = hashCheckoutRequest({
-      card: { ...card, token: cardTokenDigest(card.token) },
-      intent,
-      op: "mp-card",
-    });
-    const storedKey = `${CARD_IDEMPOTENCY_PREFIX}${idempotencyKey}`;
+    const { completeInput, requestHash, storedKey } = this.cardIntent(input, actor);
 
     return this.checkoutRepository.transaction(async (transaction) => {
       const ownerKey = await this.ownerKeyForCompletion(transaction, completeInput, actor);
@@ -136,10 +157,13 @@ export class CheckoutCompletionService {
       const claim = await this.checkoutRepository.claimIdempotency(transaction, ownerKey, storedKey, requestHash);
       if (!claim.created) return this.replayCard(claim.record, requestHash);
 
+      // Replays above never need the wake-up. Cut first: it lasts until commit and its lead covers this transaction.
+      await admission?.assertCut(transaction);
       const { now, order } = await this.placeOrder(transaction, completeInput, actor, snapshotOperations, true);
       const attempt = await this.checkoutRepository.createPaymentAttempt(transaction, {
-        clientKey: idempotencyKey,
+        clientKey: input.idempotencyKey,
         expectedAmount: Number(order.total),
+        ...(admission?.attemptId ? { id: admission.attemptId } : {}),
         orderId: order.id,
         providerIdempotencyKey: randomUUID(),
         requestHash,
@@ -156,6 +180,21 @@ export class CheckoutCompletionService {
     });
   }
 
+  private cardIntent(input: CheckoutCardPaymentRequest, actor: CheckoutActorContext | undefined) {
+    this.assertActor(actor);
+    if (!actor?.userId && !input.sessionToken) throw this.invalidSession();
+
+    const { card, deviceId: _deviceId, ...selection } = input;
+    const completeInput: CheckoutCompleteRequest = { ...selection, paymentMethodId: CHECKOUT_PAYMENT_METHOD.MERCADO_PAGO };
+    const { idempotencyKey, sessionToken: _sessionToken, ...intent } = selection;
+    const requestHash = hashCheckoutRequest({
+      card: { ...card, token: cardTokenDigest(card.token) },
+      intent,
+      op: "mp-card",
+    });
+    return { completeInput, requestHash, storedKey: `${CARD_IDEMPOTENCY_PREFIX}${idempotencyKey}` };
+  }
+
   private async placeOrder(
     transaction: TransactionClient,
     input: CheckoutCompleteRequest,
@@ -163,16 +202,7 @@ export class CheckoutCompletionService {
     snapshotOperations: CheckoutCompletionSnapshotOperations,
     card: boolean,
   ) {
-    const resolution = await this.quoteService.resolveCart(transaction, input, actor);
-    if (await this.checkoutRepository.orderIdBySession(transaction, resolution.session.id)) throw this.sessionAlreadyBound();
-    if (!resolution.merged) await this.quoteService.assertItemReferences(transaction, input.items);
-    const cart = resolution.merged
-      ? resolution.cart
-      : await this.checkoutRepository.replaceCartItems(transaction, resolution.cart.id, input.items);
-    const now = new Date();
-    const calculation = await this.quoteService.calculateQuote(transaction, cart, input, actor, now, true);
-    this.assertQuoteContinuity(resolution.session, input.quoteId, calculation, now);
-    this.assertPaymentChannel(calculation, card);
+    const { calculation, now, resolution } = await this.prepareOrder(transaction, input, actor, card);
 
     if (calculation.couponCalculation) {
       const usageApplied = await this.checkoutRepository.incrementCouponUsage(
@@ -233,6 +263,25 @@ export class CheckoutCompletionService {
     }
 
     return { now, order, resolution };
+  }
+
+  private async prepareOrder(
+    transaction: TransactionClient,
+    input: CheckoutCompleteRequest,
+    actor: CheckoutActorContext | undefined,
+    card: boolean,
+  ) {
+    const resolution = await this.quoteService.resolveCart(transaction, input, actor);
+    if (await this.checkoutRepository.orderIdBySession(transaction, resolution.session.id)) throw this.sessionAlreadyBound();
+    if (!resolution.merged) await this.quoteService.assertItemReferences(transaction, input.items);
+    const cart = resolution.merged
+      ? resolution.cart
+      : await this.checkoutRepository.replaceCartItems(transaction, resolution.cart.id, input.items);
+    const now = new Date();
+    const calculation = await this.quoteService.calculateQuote(transaction, cart, input, actor, now, true);
+    this.assertQuoteContinuity(resolution.session, input.quoteId, calculation, now);
+    this.assertPaymentChannel(calculation, card);
+    return { calculation, now, resolution };
   }
 
   /** Mercado Pago orders only exist through the card endpoint, and the card endpoint only creates Mercado Pago orders. */

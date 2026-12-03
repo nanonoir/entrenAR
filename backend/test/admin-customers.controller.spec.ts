@@ -1,4 +1,5 @@
 import { BadRequestException, ConflictException, type INestApplication, NotFoundException } from "@nestjs/common";
+import { ConfigService } from "@nestjs/config";
 import { JwtModule, JwtService } from "@nestjs/jwt";
 import { Test } from "@nestjs/testing";
 
@@ -6,6 +7,7 @@ import { configureHttpApplication } from "../src/app.setup";
 import { JwtAuthGuard } from "../src/common/auth/jwt-authentication.guard";
 import { HttpExceptionFilter } from "../src/common/filters/http-exception.filter";
 import { RolesGuard } from "../src/common/guards/roles.guard";
+import { PrismaService } from "../src/common/prisma/prisma.service";
 import { RefreshSessionType, Role } from "../src/generated/prisma/enums";
 import { AdminCustomersController } from "../src/modules/customers/admin-customers.controller";
 import { CustomersService } from "../src/modules/customers/customers.service";
@@ -26,6 +28,8 @@ describe("AdminCustomersController", () => {
         RolesGuard,
         JwtAuthGuard,
         { provide: CustomersService, useValue: service },
+        { provide: ConfigService, useValue: testGuardConfig() },
+        { provide: PrismaService, useValue: testGuardPrisma() },
       ],
     }).compile();
 
@@ -198,6 +202,24 @@ function customerResponse() {
 
 function validCustomerInput() {
   return { email: "new@example.com", fullName: "New Customer", tags: [] };
+}
+
+function testGuardConfig() {
+  return {
+    get: (key: string) => {
+      if (key === "showcaseMode") return false;
+      if (key === "crmAdminIdentity") return {};
+      return undefined;
+    },
+  };
+}
+
+function testGuardPrisma() {
+  return {
+    user: {
+      findUnique: jest.fn().mockResolvedValue({ email: "owner@example.test", role: Role.ADMIN }),
+    },
+  };
 }
 
 function testConfig() {

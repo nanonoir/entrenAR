@@ -1,45 +1,26 @@
 import { Injectable } from "@nestjs/common";
-import { createRequire } from "node:module";
 
-const SHOWCASE_RESET_RUN_LOCK_KEY = 847_291_644;
-const loadModule = createRequire(__filename);
+import { MUTATION_GATE_TRANSACTION_TIMEOUT_MS } from "../../common/prisma/mutation-gate";
+import type { Prisma, PrismaClient } from "../../generated/prisma/client";
 
-interface PgQueryResult {
-  rows: readonly { acquired?: boolean }[];
-}
+export const SHOWCASE_RESET_RUN_LOCK_KEY = 847_291_644;
 
-interface PgClient {
-  connect(): Promise<void>;
-  end(): Promise<void>;
-  query(query: string, values?: readonly number[]): Promise<PgQueryResult>;
-}
-
-interface PgModule {
-  Client: new (options: { connectionString: string }) => PgClient;
-}
-
+/**
+ * Single-flight guard for the showcase reset. It uses a transaction-scoped advisory lock taken on the same
+ * connection that performs the reset, so it needs no dedicated session and works through PgBouncer in
+ * transaction mode (Neon pooled `DATABASE_URL`) as well as through a direct connection. The lock is released
+ * by commit or rollback; a dropped connection can never leave it behind.
+ */
 @Injectable()
 export class ShowcaseResetRunMutex {
-  async run<T>(callback: () => Promise<T>): Promise<{ acquired: boolean; value?: T }> {
-    const connectionString = process.env["DATABASE_URL"];
-    if (!connectionString) throw new Error("DATABASE_URL must be set before acquiring the showcase reset mutex.");
-
-    const client = new (loadPgModule().Client)({ connectionString });
-    await client.connect();
-    try {
-      const result = await client.query("SELECT pg_try_advisory_lock($1) AS acquired", [SHOWCASE_RESET_RUN_LOCK_KEY]);
-      if (!result.rows[0]?.acquired) return { acquired: false };
-      try {
-        return { acquired: true, value: await callback() };
-      } finally {
-        await client.query("SELECT pg_advisory_unlock($1)", [SHOWCASE_RESET_RUN_LOCK_KEY]);
-      }
-    } finally {
-      await client.end();
-    }
+  async run<T>(
+    prisma: PrismaClient,
+    callback: (transaction: Prisma.TransactionClient) => Promise<T>,
+  ): Promise<{ acquired: boolean; value?: T }> {
+    return prisma.$transaction(async (transaction) => {
+      const rows = await transaction.$queryRaw<{ acquired: boolean }[]>`SELECT pg_try_advisory_xact_lock(${SHOWCASE_RESET_RUN_LOCK_KEY}) AS acquired`;
+      if (!rows[0]?.acquired) return { acquired: false };
+      return { acquired: true, value: await callback(transaction) };
+    }, { timeout: MUTATION_GATE_TRANSACTION_TIMEOUT_MS });
   }
-}
-
-function loadPgModule(): PgModule {
-  return loadModule("pg") as PgModule;
 }

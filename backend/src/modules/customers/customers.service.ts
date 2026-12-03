@@ -84,6 +84,34 @@ export class CustomersService {
     };
   }
 
+  /** Demo projection: synthetic customers only; private notes are never returned. */
+  async listDemoCustomers(query: unknown): Promise<CustomerPageDto> {
+    const parsed = parse(customerListQuerySchema, query);
+    const page = await this.customersRepository.findManyDemo(parsed);
+
+    return {
+      items: page.items.map((customer) => withoutNotes({
+        ...toCustomerResponseDto(customer),
+        summary: toCustomerSalesSummary(customer),
+      })),
+      limit: parsed.limit,
+      page: parsed.page,
+      total: page.total,
+      totalPages: Math.ceil(page.total / parsed.limit),
+    };
+  }
+
+  async getDemoCustomer(id: unknown): Promise<CustomerDetailResponseDto> {
+    const customerId = parse(customerIdSchema, id);
+    const customer = await this.customersRepository.findByIdDemo(customerId);
+
+    if (!customer) {
+      throw this.customerNotFound();
+    }
+
+    return withoutNotes(toCustomerDetailResponseDto(customer));
+  }
+
   async getCustomer(id: unknown): Promise<CustomerDetailResponseDto> {
     const customerId = parse(customerIdSchema, id);
     const customer = await this.customersRepository.findById(customerId);
@@ -352,6 +380,11 @@ type CustomerAddressFields = Pick<
   CustomerAddressInput,
   "city" | "country" | "floorOrApartment" | "neighborhood" | "number" | "postalCode" | "provinceOrState" | "street"
 >;
+
+function withoutNotes<T extends { notes?: string }>(customer: T): Omit<T, "notes"> {
+  const { notes: _notes, ...rest } = customer;
+  return rest;
+}
 
 function toCustomerCreateData(input: CreateCustomerInput): CustomerCreateData {
   const { city, country, floorOrApartment, neighborhood, number, postalCode, provinceOrState, street, ...customer } = input;

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { getQuickBuyOfferProducts } from "@/lib/quick-buy-products";
+import { fetchCartOffers } from "@/lib/api/catalog/cart-offers.client";
 import type { CartPreviewItem } from "@/types/cart";
 import type { QuickBuyProduct } from "@/types/product";
 
@@ -23,6 +23,7 @@ export function useCartOffers({
   updateQuantity,
 }: UseCartOffersOptions) {
   const [offers, setOffers] = useState<QuickBuyProduct[]>([]);
+  const [offersUnavailable, setOffersUnavailable] = useState(false);
   const [configuringOffer, setConfiguringOffer] = useState<QuickBuyProduct | null>(null);
 
   useEffect(() => {
@@ -32,6 +33,7 @@ export function useCartOffers({
       Promise.resolve().then(() => {
         if (active) {
           setOffers([]);
+          setOffersUnavailable(false);
         }
       });
       return () => {
@@ -39,9 +41,10 @@ export function useCartOffers({
       };
     }
 
-    getQuickBuyOfferProducts(excludedProductIds).then((products) => {
+    fetchCartOffers(excludedProductIds).then((result) => {
       if (active) {
-        setOffers(products);
+        setOffers(result.products);
+        setOffersUnavailable(result.unavailable);
       }
     });
 
@@ -105,6 +108,7 @@ export function useCartOffers({
     handleDecrementOffer,
     handleIncrementOffer,
     offers,
+    offersUnavailable,
     setConfiguringOffer,
   };
 }

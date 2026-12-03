@@ -1,6 +1,7 @@
 import { ConflictException, Injectable, NotFoundException } from "@nestjs/common";
 
 import { ERROR_CODE } from "../../common/errors/api-error.response";
+import { DEMO_SCOPE, type DataScope } from "../crm-showcase/demo-scope";
 import { InventoryOperation, StockMode } from "../../generated/prisma/enums";
 import {
   INVENTORY_OPERATION,
@@ -92,16 +93,19 @@ export class InventoryService {
     });
   }
 
-  async history(query: InventoryHistoryQuery): Promise<InventoryHistoryPage> {
+  async history(query: InventoryHistoryQuery, scope: DataScope = DEMO_SCOPE.ALL): Promise<InventoryHistoryPage> {
     const result = await this.inventoryRepository.historyPage(
       query.productId,
       query.variantId,
       (query.page - 1) * query.limit,
       query.limit,
+      ...(scope === DEMO_SCOPE.ALL ? [] : [scope] as const),
     );
+    const demo = scope === DEMO_SCOPE.DEMO;
 
     return {
-      items: result.items.map((item) => this.toHistoryItem(item)),
+      // Demo rows never expose the acting administrator or free-form reasons.
+      items: result.items.map((item) => this.toHistoryItem(demo ? { ...item, actorId: undefined, reason: undefined } : item)),
       limit: query.limit,
       page: query.page,
       total: result.total,

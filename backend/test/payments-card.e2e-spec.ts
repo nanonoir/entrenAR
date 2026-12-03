@@ -17,6 +17,7 @@ import {
   type MercadoPagoOrdersPort,
 } from "../src/modules/payments/mercadopago/mercadopago-orders.port";
 import { toMercadoPagoOrder } from "../src/modules/payments/mercadopago/mercadopago-orders.schemas";
+import { PaymentSchedulingAdmission } from "../src/modules/payments/scheduling/payment-scheduling-admission";
 import {
   configureCheckoutCommerce,
   createCheckoutFixtures,
@@ -50,6 +51,7 @@ import {
   CARD_SHIPPING_METHOD,
   TEST_CARD,
   buildCardBody,
+  directPaymentAdmissionForTests,
   orderIdOf,
   providerOrder,
 } from "./support/payments-card.helpers";
@@ -81,6 +83,8 @@ describe("Mercado Pago card payment endpoints (e2e, mocked provider port)", () =
     if (!databaseUrl) throw new Error("DATABASE_URL is required for payment e2e tests.");
 
     const moduleFixture: TestingModule = await Test.createTestingModule({ imports: [AppModule] })
+      .overrideProvider(PaymentSchedulingAdmission)
+      .useValue(directPaymentAdmissionForTests())
       .overrideProvider(MERCADOPAGO_ORDERS_PORT)
       .useValue(port as unknown as MercadoPagoOrdersPort)
       .compile();

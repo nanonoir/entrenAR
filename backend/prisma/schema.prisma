@@ -986,6 +986,75 @@ model PaymentNotification {
   @@index([attemptId])
 }
 
+enum ScheduledWorkKind {
+  EXPIRE
+  RECONCILE
+  RESET
+}
+
+enum ScheduledWorkStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  CANCELLED
+  FAILED
+}
+
+/// Durable, versioned deadline. The broker only wakes the consumer; this row is the authority.
+/// One row per (kind, subjectKey); every reschedule, cancel or retry advances `generation`.
+model ScheduledWork {
+  id                  String              @id
+  kind                ScheduledWorkKind
+  subjectKey          String
+  generation          Int                 @default(1)
+  deadline            DateTime
+  status              ScheduledWorkStatus @default(PENDING)
+  publishedGeneration Int                 @default(0)
+  publishedAt         DateTime?
+  leaseUntil          DateTime?
+  leaseFence          Int                 @default(0)
+  attempts            Int                 @default(0)
+  lastError           String?
+  completedAt         DateTime?
+  createdAt           DateTime            @default(now())
+  updatedAt           DateTime            @updatedAt
+
+  @@unique([kind, subjectKey])
+  @@index([status, deadline])
+}
+
+/// A committed showcase reset triggered by cron, at most once per UTC operational date.
+model ShowcaseResetDay {
+  operationalDate DateTime @id @db.Date
+}
+
+/// Sealed singleton stock baseline for the hosted showcase reset. Insert-only (database triggers).
+/// Holds references and a digest only: no accounts, orders, payments, sessions, media or ledger data.
+model ShowcaseStockBaseline {
+  id                String                      @id @default("singleton")
+  version           Int
+  digest            String
+  targetFingerprint String
+  releaseRef        String
+  importEvidenceRef String
+  crmEvidenceRef    String
+  capturedAt        DateTime
+  rows              ShowcaseStockBaselineRow[]
+}
+
+/// Tracked imported variant quantity captured by the seal. Intentionally no FK to catalog rows:
+/// a deleted or reparented target must be detected and rejected by the reset, not cascaded.
+model ShowcaseStockBaselineRow {
+  baselineId String
+  productId  String
+  variantId  String
+  stockMode  StockMode
+  quantity   Int
+  baseline   ShowcaseStockBaseline @relation(fields: [baselineId], references: [id], onDelete: Restrict)
+
+  @@id([baselineId, variantId])
+}
+
 model OrderHistory {
   id          String                 @id @default(cuid())
   orderId     String

@@ -1,4 +1,5 @@
 import { load } from "cheerio";
+import { sanitizeDescription } from "../catalog/description-sanitizer";
 import { decodeSourceProduct, SystemicSourceSchemaError, type SourceProduct } from "./source-data/tiendanube-product";
 
 export interface HttpResponse { status: number; headers: Headers; text(): Promise<string>; arrayBuffer(): Promise<ArrayBuffer> }
@@ -87,7 +88,8 @@ export function parseProductHtml(url: string, html: string): ExtractedProduct {
     };
   });
   const name = document("h1.js-product-name").first().text().trim() || document("h1").first().text().trim();
-  const descriptionHtml = document('[data-store^="product-description"] .user-content').first().html() ?? "";
+  const rawDescription = document('[data-store^="product-description"] .user-content').first().html() ?? "";
+  const descriptionHtml = sanitizeDescription(rawDescription);
   const brand = sdkProduct.brand;
   const sourceProduct = decodeSourceProduct({ sourceUrl: url, sourceId: String(productId ?? ""), name, ...(brand ? { brand } : {}), descriptionHtml, categories: [], gallery, variants }, url);
   return {
@@ -155,14 +157,14 @@ function asRecordArray(value: string | undefined, url: string): Array<Record<str
 }
 
 function extractSdkProductObject(script: string, url: string): SdkProductData {
-  const marker = script.indexOf("product: {");
-  if (marker < 0) throw new SystemicSourceSchemaError(url, "The NubeSDK initialState product object was not found.");
-  const start = script.indexOf("{", marker);
+  const markerMatch = /["']?\bproduct["']?\s*:\s*\{/.exec(script);
+  if (!markerMatch) throw new SystemicSourceSchemaError(url, "The NubeSDK initialState product object was not found.");
+  const start = markerMatch.index + markerMatch[0].length - 1;
   const objectText = takeBalanced(script, start, "{", "}");
   if (!objectText) throw new SystemicSourceSchemaError(url, "The NubeSDK product object is incomplete.");
   const brandValue = readJsField(objectText, "brand");
-  const variantsMarker = objectText.indexOf("variants:");
-  const arrayStart = variantsMarker < 0 ? -1 : objectText.indexOf("[", variantsMarker);
+  const variantsMarker = /["']?\bvariants["']?\s*:/.exec(objectText);
+  const arrayStart = variantsMarker ? objectText.indexOf("[", variantsMarker.index) : -1;
   const variantsArray = arrayStart < 0 ? undefined : takeBalanced(objectText, arrayStart, "[", "]");
   if (!variantsArray) throw new SystemicSourceSchemaError(url, "The NubeSDK product variants were not found.");
   const variantBlocks = splitTopLevelObjects(variantsArray.slice(1, -1));
@@ -196,7 +198,7 @@ function optionalNumber(value: unknown, convert: (value: number) => number, key:
 }
 
 function readJsField(objectText: string, key: string): unknown {
-  const match = new RegExp(`(?:^|[,{]\\s*)${key}\\s*:\\s*("(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|-?\\d+(?:\\.\\d+)?|true|false|null)`).exec(objectText);
+  const match = new RegExp(`(?:^|[,{]\\s*)["']?${key}["']?\\s*:\\s*("(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|-?\\d+(?:\\.\\d+)?|true|false|null)`).exec(objectText);
   if (!match) return undefined;
   const literal = match[1]!;
   if (literal.startsWith('"')) return JSON.parse(literal) as string;

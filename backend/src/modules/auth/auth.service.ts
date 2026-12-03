@@ -3,9 +3,9 @@ import { ConfigService } from "@nestjs/config";
 import { JwtService } from "@nestjs/jwt";
 import { createHmac, randomBytes } from "node:crypto";
 
-import type { AppConfig } from "../../config/app.config";
 import { NODE_ENV } from "../../config/app.config";
 import type { AccessTokenPayload } from "../../common/auth/jwt-authentication.guard";
+import { ADMIN_ACCESS, isDemoAdminEmail, resolveAdminAccess, type AdminAccess, type CrmAuthConfig } from "../../common/auth/demo-access";
 import { ERROR_CODE } from "../../common/errors/api-error.response";
 import { PrismaService } from "../../common/prisma/prisma.service";
 import {
@@ -57,7 +57,7 @@ export interface RefreshCookieOptions {
 @Injectable()
 export class AuthService {
   constructor(
-    private readonly configService: ConfigService<AppConfig, true>,
+    private readonly configService: ConfigService<CrmAuthConfig, true>,
     private readonly jwtService: JwtService,
     private readonly prisma: PrismaService,
     private readonly usersService: UsersService,
@@ -97,12 +97,13 @@ export class AuthService {
 
   async loginAdmin(email: string, password: string): Promise<AuthSession> {
     const user = await this.usersService.findByEmail(email);
+    const adminAccess = user?.role === "ADMIN" ? this.adminAccess(user.email) : undefined;
 
-    if (!user || user.role !== "ADMIN" || !(await this.usersService.verifyPassword(password, user.passwordHash))) {
+    if (!user || !adminAccess || !(await this.usersService.verifyPassword(password, user.passwordHash))) {
       throw this.invalidCredentials();
     }
 
-    return this.createSession(user, RefreshSessionType.ADMIN);
+    return this.createSession(user, RefreshSessionType.ADMIN, adminAccess);
   }
 
   async changePassword(userId: string, currentPassword: string, newPassword: string): Promise<AuthSuccess> {
@@ -110,7 +111,7 @@ export class AuthService {
 
     const user = await this.usersService.findById(userId);
 
-    if (!user || !(await this.usersService.verifyPassword(currentPassword, user.passwordHash))) {
+    if (!user || !this.mayChangeCredentials(user) || !(await this.usersService.verifyPassword(currentPassword, user.passwordHash))) {
       throw this.invalidCredentials();
     }
 
@@ -134,7 +135,7 @@ export class AuthService {
   async forgotPassword(email: string): Promise<AuthSuccess> {
     const user = await this.usersService.findByEmail(email);
 
-    if (!user) {
+    if (!user || !this.mayChangeCredentials(user)) {
       return { ok: true };
     }
 
@@ -162,11 +163,12 @@ export class AuthService {
     this.assertValidReplacementPassword(newPassword, "password");
 
     const storedToken = await this.prisma.passwordResetToken.findUnique({
+      include: { user: { select: { email: true, role: true } } },
       where: { tokenHash: this.hashPasswordResetToken(token) },
     });
     const now = new Date();
 
-    if (!storedToken || storedToken.usedAt || storedToken.expiresAt <= now) {
+    if (!storedToken?.user || storedToken.usedAt || storedToken.expiresAt <= now || !this.mayChangeCredentials(storedToken.user)) {
       throw this.invalidResetToken();
     }
 
@@ -239,11 +241,17 @@ export class AuthService {
       throw this.unauthorized();
     }
 
+    const user = storedToken.user;
+    const adminAccess = user.role === "ADMIN" ? this.adminAccess(user.email) : undefined;
+    if (sessionType === RefreshSessionType.ADMIN ? !adminAccess : user.role !== "CUSTOMER") {
+      throw this.unauthorized();
+    }
+
     if (storedToken.revokedAt) {
       if (successorTokenHash && successorIssuedAt && this.isWithinConcurrencyTolerance(storedToken.revokedAt, now)) {
         const successorToken = this.createSuccessorRefreshToken(rawRefreshToken, successorIssuedAt);
         if (this.hashRefreshToken(successorToken) === successorTokenHash) {
-          const accessToken = await this.createAccessToken(storedToken.user, sessionType);
+          const accessToken = await this.createAccessToken(user, sessionType, adminAccess);
           return this.createSessionResponse(
             storedToken.user,
             successorToken,
@@ -271,7 +279,7 @@ export class AuthService {
 
     const refreshToken = this.createSuccessorRefreshToken(rawRefreshToken, now);
     const expiresAt = this.refreshExpiresAt(now, sessionType);
-    const accessToken = await this.createAccessToken(storedToken.user, sessionType);
+    const accessToken = await this.createAccessToken(user, sessionType, adminAccess);
     const rotated = await this.prisma.$transaction(async (transaction) => {
       const revocation = await transaction.refreshToken.updateMany({
         data: { revokedAt: now },
@@ -315,8 +323,21 @@ export class AuthService {
     return this.createSession(user, RefreshSessionType.CUSTOMER);
   }
 
-  private async createAccessToken(user: AuthUser, sessionType: RefreshSessionType): Promise<string> {
+  private adminAccess(email: string): AdminAccess | undefined {
+    return resolveAdminAccess(email,
+      this.configService.get("showcaseMode", { infer: true }),
+      this.configService.get("crmAdminIdentity", { infer: true }));
+  }
+
+  private mayChangeCredentials(user: Pick<AuthUser, "email" | "role">): boolean {
+    const identity = this.configService.get("crmAdminIdentity", { infer: true });
+    return !(identity && isDemoAdminEmail(user.email, identity)) &&
+      (user.role !== "ADMIN" || this.adminAccess(user.email) === ADMIN_ACCESS.OWNER);
+  }
+
+  private async createAccessToken(user: AuthUser, sessionType: RefreshSessionType, adminAccess?: AdminAccess): Promise<string> {
     const payload: AccessTokenPayload = {
+      ...(adminAccess ? { adminAccess } : {}),
       role: user.role,
       sessionType,
       userId: user.id,
@@ -327,11 +348,11 @@ export class AuthService {
     });
   }
 
-  private async createSession(user: AuthUser, sessionType: RefreshSessionType): Promise<AuthSession> {
+  private async createSession(user: AuthUser, sessionType: RefreshSessionType, adminAccess?: AdminAccess): Promise<AuthSession> {
     const now = new Date();
     const refreshToken = this.createRawRefreshToken();
     const [accessToken] = await Promise.all([
-      this.createAccessToken(user, sessionType),
+      this.createAccessToken(user, sessionType, adminAccess),
       this.prisma.refreshToken.create({
         data: {
           expiresAt: this.refreshExpiresAt(now),

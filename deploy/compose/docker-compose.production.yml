@@ -1,0 +1,60 @@
+# Production backend (single instance). Independent from the local ./docker-compose.yml.
+# No local Postgres: DATABASE_URL points to the external managed database.
+# Secrets and configuration live in an env file OUTSIDE the repository.
+# Follow docs/references/operations/backend-host-runbook.md to deploy.
+name: entrenar-production
+
+services:
+  backend:
+    image: ${BACKEND_IMAGE:?Set BACKEND_IMAGE to an immutable image tag or digest}
+    # Single instance by design: no replicas, fixed container name.
+    container_name: entrenar-backend
+    restart: unless-stopped
+    init: true
+    env_file:
+      - ${BACKEND_ENV_FILE:?Set BACKEND_ENV_FILE to an absolute path outside the repository}
+    environment:
+      NODE_ENV: production
+      PORT: "3001"
+      # Transitional showcase: no new checkout or Mercado Pago calls, even if
+      # the env file supplies credentials. app.config treats empty credentials
+      # and environment as unconfigured.
+      SHOWCASE_MODE: "true"
+      MERCADOPAGO_ACCESS_TOKEN: ""
+      MERCADOPAGO_WEBHOOK_SECRET: ""
+      MERCADOPAGO_ENVIRONMENT: ""
+      MERCADOPAGO_SHOWCASE_ACCESS_TOKEN_SHA256: ""
+      MERCADOPAGO_SHOWCASE_PUBLIC_KEY: ""
+      MERCADOPAGO_SHOWCASE_PUBLIC_KEY_SHA256: ""
+      # Legacy polling workers conflict with Neon auto-suspend; keep them off here
+      # (this value wins over the env file).
+      PAYMENT_WORKERS_ENABLED: "false"
+    # Loopback only: the HTTPS reverse proxy (any implementation) forwards to this port.
+    ports:
+      - "127.0.0.1:${BACKEND_HOST_PORT:-3001}:3001"
+    healthcheck:
+      # Liveness only; it does not query the database, so probes never wake Neon.
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3001/api/v1/health/live').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    # SIGTERM triggers Nest shutdown hooks (connection draining) before SIGKILL.
+    stop_signal: SIGTERM
+    stop_grace_period: 30s
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

@@ -5,6 +5,7 @@ import { MutationGate } from "../../common/prisma/mutation-gate";
 import { Prisma } from "../../generated/prisma/client";
 import type { PrismaClient } from "../../generated/prisma/client";
 import { OrderStatus, PaymentStatus } from "../../generated/prisma/enums";
+import { DEMO_CUSTOMER_WHERE, DEMO_ORDER_WHERE } from "../crm-showcase/demo-scope";
 import type { CustomerListQuery } from "./customers.schemas";
 
 const customerOrderSelect = {
@@ -51,6 +52,16 @@ export const customerListInclude = {
   orders: {
     orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     select: customerOrderSelect,
+  },
+} satisfies Prisma.CustomerInclude;
+
+/** Same shape as the list include, but orders are restricted to synthetic CRM-DEMO orders. */
+const customerDemoInclude = {
+  address: true,
+  orders: {
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    select: customerOrderSelect,
+    where: DEMO_ORDER_WHERE,
   },
 } satisfies Prisma.CustomerInclude;
 
@@ -101,13 +112,30 @@ export class CustomersRepository {
   async findMany(client: CustomerClient, query: CustomerRepositoryListQuery): Promise<CustomerPageResult>;
   async findMany(first: CustomerRepositoryListQuery | CustomerClient, second?: CustomerRepositoryListQuery | CustomerClient): Promise<CustomerPageResult> {
     const { client, data: query } = resolveArgs(first, second, this.prisma);
-    const where = customerWhere(query);
+    return this.page(client, query, customerWhere(query), customerListInclude);
+  }
+
+  /** Demo read: synthetic CRM-DEMO customers only, searched/filtered within that fixed scope. */
+  async findManyDemo(query: CustomerRepositoryListQuery): Promise<CustomerPageResult> {
+    return this.page(this.prisma, query, { AND: [DEMO_CUSTOMER_WHERE, customerWhere(query)] }, customerDemoInclude);
+  }
+
+  async findByIdDemo(id: string): Promise<CustomerListRecord | null> {
+    return this.prisma.customer.findFirst({ include: customerDemoInclude, where: { AND: [DEMO_CUSTOMER_WHERE, { id }] } });
+  }
+
+  private async page(
+    client: CustomerClient,
+    query: CustomerRepositoryListQuery,
+    where: Prisma.CustomerWhereInput,
+    include: typeof customerListInclude,
+  ): Promise<CustomerPageResult> {
     const sortBy = query.sortBy ?? "createdAt";
     const metricSort = isMetricSort(sortBy);
     const skip = (query.page - 1) * query.limit;
     const [records, total] = await Promise.all([
       client.customer.findMany({
-        include: customerListInclude,
+        include,
         orderBy: customerOrderBy({ ...query, sortBy }),
         ...(metricSort ? {} : { skip, take: query.limit }),
         where,

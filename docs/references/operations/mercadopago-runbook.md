@@ -34,6 +34,18 @@ The EntrenAR platform uses Mercado Pago **Checkout API via Orders API** (`proces
 
 ## 2. Sandbox Testing Guide
 
+### Public showcase: verify before enabling
+
+Do not use the live production checklist below for the public showcase. The same API hostname and `APP_USR` prefix can be used by test and production credentials. `MERCADOPAGO_ENVIRONMENT=test` does not attest to the credential's origin.
+
+1. **Bootstrap trust independently.** An authorized operator opens the intended Mercado Pago application in the developer panel and verifies both the **Access Token** and **Public Key** under **Credenciales de prueba** (not production credentials). Record the application/test-account identity and verification date in the restricted release record. In a trusted local process compute both SHA-256 digests from the **panel** values (UTF-8, outer whitespace trimmed, no trailing newline; lowercase hex). Never put the token in shell arguments, logs, records, commits, or CI output. Store the digests as separately approved release configuration; do not compute or update the expected digests from runtime secrets or frontend build inputs. Whoever can replace both the credentials and the approved pins can bypass the check; restrict write access to the approved pins.
+2. **Configure the two deployments.** On the backend, set `SHOWCASE_MODE=true`, explicit `MERCADOPAGO_ENVIRONMENT=test`, the verified `MERCADOPAGO_ACCESS_TOKEN`, the Sandbox webhook secret, and `MERCADOPAGO_SHOWCASE_ACCESS_TOKEN_SHA256`. Install the approved `MERCADOPAGO_SHOWCASE_PUBLIC_KEY_SHA256` separately from the public key copy `MERCADOPAGO_SHOWCASE_PUBLIC_KEY`. For the storefront build set `NEXT_PUBLIC_MERCADOPAGO_PUBLIC_KEY` to the verified Sandbox public key. The backend compares its own public key copy to the pin; it cannot prove what a separately built storefront embeds. Until a pipeline performs this check before promoting the storefront, independently compare the actual build input to the approved pin and confirm the promoted storefront uses that build. No automated storefront build check is provided here.
+3. **Verify before opening.** Keep new payments closed until both deployments are checked. The backend requires both matches for checkout and retry, and checks again before any provider write. For provider reads used in status, webhook processing and reconciliation, only the explicitly test-mode pinned token is required: a missing or mismatched public key/pin does not interrupt recovery. An unpinned token cannot perform those reads because searching a different account can incorrectly report an order absent. Do not use real cards: use only the provider's test cards and synthetic buyer data from the Sandbox testing guide below.
+
+**Rotation or disablement.** To stop new payments without interrupting recovery, remove `MERCADOPAGO_SHOWCASE_PUBLIC_KEY_SHA256` and apply the backend configuration to every instance; keep the matching token/pin. Before reopening, repeat panel verification for the pair, verify the promoted storefront, then apply the separately approved pins and matching credentials. Keep the same test account for recovery; if changing accounts, settle or explicitly reconcile outstanding attempts with the old pinned credentials first. Never approve a mismatch just to restore service. Keep the existing webhook secret if it still belongs to that test application, or update it using the test-app procedure above.
+
+**Automated tests** use fixed synthetic token/key fixtures and prerecorded digests with fake provider responses. They do not prove the origin of any deployed credential or access any Mercado Pago account or database.
+
 ### Outcome Determinism via Payer Name
 
 Mercado Pago sandbox drives test payment outcomes primarily based on the payer's first name sent in the order payload (mapped from the checkout "Nombres" field):
@@ -129,6 +141,8 @@ When a card submission experiences a network disconnect or provider timeout:
 1. The attempt transitions to `UNKNOWN`. Stock is **retained**; new customer attempts on that order are blocked.
 2. Background reconciliation queries the provider periodically (`PaymentReconciliationService`).
 3. If still unresolved after 30 minutes, `attentionRequiredAt` is flagged on the order.
+   - With the durable (QStash) scheduler, an unresolved read retries no sooner than 15 minutes later, and the first read at or after 30 minutes flags the order and **stops automatic polling**. From then on a webhook, the admin action below or the daily cron settles it: with `PAYMENT_FALLBACK_CRON_ENABLED=true` the cron re-reads up to 10 such attempts (also pending ones with no live scheduled wake) once a day and applies any provider outcome. Attempts in other unsettled states whose reads fail back off 15 min → 1 h → 6 h; `PROCESSING`/`ACTION_REQUIRED` reads are at least 15 min apart after the first 10 minutes.
+   - An expiry whose provider re-read keeps failing backs off 15 min → 1 h → 6 h. After 24 hours past the window it flags `unverified_expiry` and stops without releasing stock; check the Mercado Pago panel, then cancel the sale.
 4. **Resolution Procedure**:
    - The operator logs into the Mercado Pago merchant panel and searches for the order number or external reference.
    - If confirmed that no charge occurred and none can succeed, the admin opens the sale in `/admin/ventas/[id]`.

@@ -16,6 +16,7 @@ import {
 } from "@nestjs/swagger";
 import type { Request, Response } from "express";
 
+import { ADMIN_ACCESS, DemoRead } from "../../common/auth/demo-access";
 import { JwtAuthGuard, type AccessTokenPayload } from "../../common/auth/jwt-authentication.guard";
 import { ApiErrorResponseDto } from "../../common/errors/api-error-response.dto";
 import { RolesGuard } from "../../common/guards/roles.guard";
@@ -69,11 +70,12 @@ export class AdminCustomersController {
   constructor(private readonly customersService: CustomersService) {}
 
   @Get()
+  @DemoRead()
   @ApiOperation({ summary: "List customers for administration" })
   @ApiQuery({ type: CustomerListQueryDto, required: false })
   @ApiOkResponse({ type: CustomerListResponseDto })
-  list(@Query(new ZodValidationPipe(customerListQuerySchema)) query: CustomerListQuery) {
-    return this.customersService.listCustomers(query);
+  list(@Query(new ZodValidationPipe(customerListQuerySchema)) query: CustomerListQuery, @Req() request: RequestWithAuthenticatedUser) {
+    return request.user.adminAccess === ADMIN_ACCESS.OWNER ? this.customersService.listCustomers(query) : this.customersService.listDemoCustomers(query);
   }
 
   @Get("export")
@@ -104,10 +106,11 @@ export class AdminCustomersController {
   }
 
   @Get(":id")
+  @DemoRead()
   @ApiOperation({ summary: "Get a customer detail" })
   @ApiOkResponse({ type: CustomerDetailResponseDto })
-  get(@Param(new ZodValidationPipe(customerIdParamSchema)) params: CustomerIdParam) {
-    return this.customersService.getCustomer(params.id);
+  get(@Param(new ZodValidationPipe(customerIdParamSchema)) params: CustomerIdParam, @Req() request: RequestWithAuthenticatedUser) {
+    return request.user.adminAccess === ADMIN_ACCESS.OWNER ? this.customersService.getCustomer(params.id) : this.customersService.getDemoCustomer(params.id);
   }
 
   @Post()

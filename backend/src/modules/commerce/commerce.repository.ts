@@ -21,6 +21,7 @@ import {
 } from "../../generated/prisma/enums";
 import { PrismaService } from "../../common/prisma/prisma.service";
 import { MutationGate } from "../../common/prisma/mutation-gate";
+import { DEMO_COUPON_WHERE, DEMO_ORDER_WHERE } from "../crm-showcase/demo-scope";
 import {
   couponSelect,
   paymentMethodSelect,
@@ -407,6 +408,22 @@ export class CommerceRepository {
       select: couponSelect,
       where: { deletedAt: null },
     });
+  }
+
+  /** Demo read: synthetic coupons and usage from synthetic orders only. */
+  async demoCoupons(): Promise<CouponRecord[]> {
+    const records = await this.prisma.coupon.findMany({
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      select: {
+        ...couponSelect,
+        updatedAt: false,
+        usageCount: false,
+        _count: { select: { redemptions: { where: { order: DEMO_ORDER_WHERE } } } },
+      },
+      where: { ...DEMO_COUPON_WHERE, deletedAt: null },
+    });
+    // Checkout also touches updatedAt on real redemptions. Keep the demo timestamp stable.
+    return records.map(({ _count, ...coupon }) => ({ ...coupon, updatedAt: coupon.createdAt, usageCount: _count.redemptions }));
   }
 
   async couponById(transaction: TransactionClient, id: string): Promise<CouponRecord | null> {

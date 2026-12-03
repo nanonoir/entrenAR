@@ -3,9 +3,10 @@ import { PrismaService } from "../../common/prisma/prisma.service";
 import { MutationGate } from "../../common/prisma/mutation-gate";
 import { Prisma } from "../../generated/prisma/client";
 import { OrderDeliveryType, OrderInventoryPolicy, OrderShippingStatus, OrderStatus, PaymentNotificationStatus, PaymentStatus } from "../../generated/prisma/enums";
+import { SHOWCASE_NAMESPACE } from "../crm-showcase/scenario";
 import { WEBHOOK_TOPIC } from "../payments/payment-notification.service";
 import { lockOrderAndPayment } from "../payments/payments-transaction";
-import { salesOrderInclude, type OrderHistoryRecord, type SalesOrderRecord } from "./sales.mapper";
+import { salesOrderInclude, type AdminSaleSummaryDto, type OrderHistoryRecord, type SalesOrderRecord } from "./sales.mapper";
 import { SALE_SORT_BY, type CreateManualSale, type SalesListQuery } from "./sales.schemas";
 
 export type TransactionClient = Prisma.TransactionClient;
@@ -30,6 +31,40 @@ export class SalesRepository {
       this.prisma.order.count({ where }),
     ]);
     return { items, total };
+  }
+  async listDemo({ search, ...query }: SalesListQuery) {
+    const where: Prisma.OrderWhereInput = {
+      ...salesWhere(query),
+      id: { startsWith: SHOWCASE_NAMESPACE },
+      number: { startsWith: "CRM-DEMO-ORDER-", ...(search ? { contains: search, mode: "insensitive" } : {}) },
+    };
+    const orderBy = salesOrderBy({
+      ...query,
+      sortBy: query.sortBy === SALE_SORT_BY.CUSTOMER_NAME ? SALE_SORT_BY.NUMBER : query.sortBy,
+    });
+    const [rows, total] = await this.prisma.$transaction([
+      this.prisma.order.findMany({
+        where, orderBy, skip: (query.page - 1) * query.limit, take: query.limit,
+        select: {
+          id: true, number: true, createdAt: true, updatedAt: true, currency: true, deliveryType: true,
+          isArchived: true, shippingStatus: true, status: true, total: true,
+          items: { select: { quantity: true } },
+          payment: { select: { status: true } },
+        },
+      }),
+      this.prisma.order.count({ where }),
+    ]);
+    return {
+      page: query.page, limit: query.limit, total,
+      items: rows.map((row): AdminSaleSummaryDto => ({
+        id: row.id, number: row.number, createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString(),
+        currency: row.currency, deliveryType: row.deliveryType, isArchived: row.isArchived,
+        shippingStatus: row.shippingStatus, status: row.status, total: Number(row.total),
+        itemCount: row.items.reduce((sum, item) => sum + item.quantity, 0), paymentStatus: row.payment?.status ?? null,
+        // Placeholder keeps the existing CRM list contract without exposing a contact.
+        customer: { email: "redacted@example.invalid", firstName: "Cliente", lastName: "Demo" },
+      })),
+    };
   }
   async lockOrderAndPayment(transaction: TransactionClient, orderId: string): Promise<void> { await lockOrderAndPayment(transaction, orderId); }
   /** Quarantined optional-event notifications (fraud/chargeback) that could not be tied to an order. */

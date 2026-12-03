@@ -21,6 +21,7 @@ import { INVENTORY_ORIGIN } from "../inventory/inventory.constants";
 import { InventoryRepository } from "../inventory/inventory.repository";
 import type { MercadoPagoOrder } from "./mercadopago/mercadopago-orders.port";
 import { fromCents, toCents } from "./mercadopago/mercadopago-orders.schemas";
+import { PAYMENT_SUBMISSION_STALLED_MS } from "./payment-reconcile.cadence";
 import {
   PAYMENT_RETRY_WINDOW_MS,
   decideTransition,
@@ -31,6 +32,8 @@ import {
 } from "./payment-reducer";
 import { ORDER_EFFECT, type FulfillmentHoldReason } from "./payment-status.normalizer";
 import { PaymentsTransaction, databaseNow, lockOrderAndPayment } from "./payments-transaction";
+import { PaymentExpiryScheduling } from "./scheduling/payment-expiry-scheduling";
+import type { ScheduledInvocation } from "./scheduling/qstash.publisher";
 
 export const PAYMENT_RECONCILE_DELAY_MS = 30_000;
 export const PAYMENT_UNKNOWN_RECONCILE_DELAY_MS = 15_000;
@@ -49,6 +52,7 @@ export interface PaymentApplyResult {
   orderCancelled: boolean;
   orderStatus: OrderStatus;
   paymentStatus: PaymentStatus;
+  ignoredReason?: Extract<ReducerDecision, { kind: "ignore" }>["reason"];
   /** Set when a reconciliation fence was supplied and no longer matches: nothing was committed. */
   stale?: true;
 }
@@ -59,6 +63,8 @@ export interface UnknownOutcomeDetails {
   lastError: string;
   providerOrderId?: string;
   providerTransactionId?: string;
+  /** A watcher may only transition SUBMITTING after its grace period, never rewrite an already UNKNOWN result. */
+  stalledSubmission?: true;
 }
 
 export interface CancelUncreatedOptions {
@@ -80,6 +86,11 @@ interface HistoryEntry {
 }
 
 type ReductionContext = Awaited<ReturnType<PaymentReducerService["load"]>>;
+type StageExpiry = (orderId: string, deadline: Date) => Promise<void>;
+
+function canOpenRetryWindow({ order, payment, otherSuccessExists }: ReductionContext): boolean {
+  return order.status === OrderStatus.PENDING && payment.status === PaymentStatus.PENDING && !otherSuccessExists;
+}
 
 /**
  * Persistence-applying payment reducer. Every transition runs in one short transaction that locks the order
@@ -90,11 +101,12 @@ export class PaymentReducerService {
   constructor(
     private readonly transactions: PaymentsTransaction,
     private readonly inventoryRepository: InventoryRepository,
+    private readonly expiry: PaymentExpiryScheduling,
   ) {}
 
   /** `fence` (reconciliation claims) makes a superseded worker's result a no-op: it is checked under the order lock. */
   async applyObservation(attemptId: string, observation: MercadoPagoOrder, fence?: number): Promise<PaymentApplyResult> {
-    return this.transactions.run(async (transaction) => {
+    return this.reduceWithExpiry(async (transaction, stageExpiry) => {
       const context = await this.load(transaction, attemptId);
       if (fence !== undefined && context.attempt.reconcileFence !== fence) {
         return { ...this.result(context, "ignore"), stale: true };
@@ -117,13 +129,13 @@ export class PaymentReducerService {
 
       switch (decision.kind) {
         case "ignore":
-          return this.result(context, decision.kind);
+          return { ...this.result(context, decision.kind), ignoredReason: decision.reason };
         case "attention":
           return this.recordAttention(transaction, context, decision.reason, now);
         case "incident":
           return this.recordIncident(transaction, context, decision, observation, now);
         case "apply":
-          return this.applyDecision(transaction, context, decision, observation, now);
+          return this.applyDecision(transaction, context, decision, observation, now, stageExpiry);
       }
     });
   }
@@ -135,6 +147,10 @@ export class PaymentReducerService {
       const now = await databaseNow(transaction);
       const { attempt } = context;
       if (attempt.status !== PaymentAttemptStatus.SUBMITTING && attempt.status !== PaymentAttemptStatus.UNKNOWN) {
+        return this.result(context, "ignore");
+      }
+      if (details.stalledSubmission && (attempt.status !== PaymentAttemptStatus.SUBMITTING
+        || now.getTime() - attempt.submittedAt.getTime() < PAYMENT_SUBMISSION_STALLED_MS)) {
         return this.result(context, "ignore");
       }
 
@@ -162,7 +178,7 @@ export class PaymentReducerService {
 
   /** The provider definitively did not create the charge (e.g. validation failure): open the retry window. */
   async rejectWithoutCharge(attemptId: string, reason: string): Promise<PaymentApplyResult> {
-    return this.transactions.run(async (transaction) => {
+    return this.reduceWithExpiry(async (transaction, stageExpiry) => {
       const context = await this.load(transaction, attemptId);
       const now = await databaseNow(transaction);
       const { attempt, payment } = context;
@@ -178,14 +194,16 @@ export class PaymentReducerService {
         },
         where: { id: attempt.id },
       });
+      const retryUntil = canOpenRetryWindow(context) ? new Date(now.getTime() + PAYMENT_RETRY_WINDOW_MS) : null;
       await transaction.orderPayment.update({
         data: {
           activeAttemptId: null,
-          retryUntil: new Date(now.getTime() + PAYMENT_RETRY_WINDOW_MS),
+          retryUntil,
           rowVersion: { increment: 1 },
         },
         where: { id: payment.id },
       });
+      if (retryUntil) await stageExpiry(context.order.id, retryUntil);
       await this.appendHistory(transaction, context.order.id, [{
         description: `Attempt ${attempt.attemptNumber} was not charged.`,
         effectKey: `payment:${attempt.id}:rejected`,
@@ -258,7 +276,7 @@ export class PaymentReducerService {
    * re-checked under the order/payment lock against the database clock, so a customer retry, a webhook or an
    * admin action that won the lock first makes this a no-op. Returns whether the order was released.
    */
-  async expireUnpaid(orderId: string): Promise<boolean> {
+  async expireUnpaid(orderId: string, expectedRetryUntil?: Date): Promise<boolean> {
     return this.transactions.run(async (transaction) => {
       await lockOrderAndPayment(transaction, orderId);
       const now = await databaseNow(transaction);
@@ -272,6 +290,7 @@ export class PaymentReducerService {
       const dueForRelease = order.status === OrderStatus.PENDING
         && payment.status === PaymentStatus.PENDING
         && payment.retryUntil !== null
+        && (expectedRetryUntil === undefined || payment.retryUntil.getTime() === expectedRetryUntil.getTime())
         && payment.retryUntil.getTime() <= now.getTime()
         && payment.attempts.length > 0
         && payment.attempts.every((attempt) => attempt.status === PaymentAttemptStatus.REJECTED
@@ -346,6 +365,7 @@ export class PaymentReducerService {
     decision: ApplyDecision,
     observation: MercadoPagoOrder,
     now: Date,
+    stageExpiry: StageExpiry,
   ): Promise<PaymentApplyResult> {
     const { attempt, order, payment } = context;
     const providerTransaction = observation.transactions[0]!;
@@ -442,20 +462,22 @@ export class PaymentReducerService {
       where: { id: attempt.id },
     });
 
+    const retryUntil = to === PaymentAttemptStatus.REJECTED && decision.opensRetryWindow && canOpenRetryWindow(context)
+      ? new Date(now.getTime() + PAYMENT_RETRY_WINDOW_MS)
+      : null;
     await transaction.orderPayment.update({
       data: {
         activeAttemptId: unsettled || success ? attempt.id : null,
         ...(attentionReason && !payment.attentionRequiredAt ? { attentionReason, attentionRequiredAt: now } : {}),
         fulfillmentHoldReasons: [...holds],
-        retryUntil: to === PaymentAttemptStatus.REJECTED && decision.opensRetryWindow
-          ? new Date(now.getTime() + PAYMENT_RETRY_WINDOW_MS)
-          : null,
+        retryUntil,
         ...(to === PaymentAttemptStatus.PROCESSING && !payment.reviewStartedAt ? { reviewStartedAt: now } : {}),
         rowVersion: { increment: 1 },
         ...(success ? { refundedAmount: fromCents(decision.refundedCents), status: decision.paymentStatus } : {}),
       },
       where: { id: payment.id },
     });
+    if (retryUntil) await stageExpiry(order.id, retryUntil);
 
     await this.appendHistory(transaction, order.id, history);
 
@@ -470,6 +492,20 @@ export class PaymentReducerService {
       orderStatus,
       paymentStatus: success ? decision.paymentStatus : payment.status,
     };
+  }
+
+  private async reduceWithExpiry(
+    apply: (transaction: Prisma.TransactionClient, stageExpiry: StageExpiry) => Promise<PaymentApplyResult>,
+  ): Promise<PaymentApplyResult> {
+    const { result, invocation } = await this.transactions.run(async (transaction) => {
+      let invocation: ScheduledInvocation | undefined;
+      const result = await apply(transaction, async (orderId, deadline) => {
+        invocation = await this.expiry.schedule(transaction, orderId, deadline);
+      });
+      return { invocation, result };
+    });
+    if (invocation) await this.expiry.publish(invocation);
+    return result;
   }
 
   private async recordAttention(

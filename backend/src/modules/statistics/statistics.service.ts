@@ -1,5 +1,6 @@
 import { Injectable } from "@nestjs/common";
 
+import { DEMO_SCOPE, type DataScope } from "../crm-showcase/demo-scope";
 import type { StatisticsQueryDto } from "./dto/statistics-openapi.dto";
 import { STATISTICS_CALCULATED_TREND, STATISTICS_METRIC_FORMAT, type StatisticsCalculatedTrend, type StatisticsMetricFormat, mapCouponsResponse, mapCustomersResponse, mapMetadata, mapOverviewResponse, mapProductsResponse, mapSalesResponse, type StatisticsMetricInput } from "./statistics.mapper";
 import { StatisticsRepository, type CouponStats, type SalesTimeSeriesPoint, type TopCustomerAggregate } from "./statistics.repository";
@@ -40,9 +41,9 @@ export function resolveStatisticsWindows(query: StatisticsQueryDto, referenceDat
 export class StatisticsService {
   constructor(private readonly statisticsRepository: StatisticsRepository) {}
 
-  async getOverview(query: StatisticsQueryDto): Promise<StatisticsOverviewResponse> {
+  async getOverview(query: StatisticsQueryDto, scope: DataScope = DEMO_SCOPE.ALL): Promise<StatisticsOverviewResponse> {
     const context = this.context(query);
-    const pair = await this.loadPair(context, (window) => this.statisticsRepository.getOverviewKpis(window.from, window.to));
+    const pair = await this.loadPair(context, (window) => this.statisticsRepository.getOverviewKpis(window.from, window.to, scope));
     return mapOverviewResponse(this.metadata(context), {
       revenue: this.metric(pair.current.grossRevenue, pair.previous.grossRevenue, STATISTICS_METRIC_FORMAT.CURRENCY),
       orders: this.metric(pair.current.paidOrders, pair.previous.paidOrders, STATISTICS_METRIC_FORMAT.INTEGER),
@@ -51,20 +52,20 @@ export class StatisticsService {
     });
   }
 
-  async getSales(query: StatisticsQueryDto): Promise<StatisticsSalesResponse> {
+  async getSales(query: StatisticsQueryDto, scope: DataScope = DEMO_SCOPE.ALL): Promise<StatisticsSalesResponse> {
     const context = this.context(query);
-    const pair = await this.loadPair(context, (window) => this.statisticsRepository.getSalesAggregates(window.from, window.to));
+    const pair = await this.loadPair(context, (window) => this.statisticsRepository.getSalesAggregates(window.from, window.to, scope));
     return mapSalesResponse(this.metadata(context), {
       revenue: this.metric(pair.current.revenue, pair.previous.revenue, STATISTICS_METRIC_FORMAT.CURRENCY),
       orders: this.metric(pair.current.ordersCount, pair.previous.ordersCount, STATISTICS_METRIC_FORMAT.INTEGER),
       averageTicket: this.metric(calculateAverageTicket(pair.current.revenue, pair.current.ordersCount), calculateAverageTicket(pair.previous.revenue, pair.previous.ordersCount), STATISTICS_METRIC_FORMAT.CURRENCY),
-    }, pair.current, await this.statisticsRepository.getTopProvinces(context.current.from, context.current.to, this.limit(context)));
+    }, pair.current, await this.statisticsRepository.getTopProvinces(context.current.from, context.current.to, this.limit(context), scope));
   }
 
-  async getProducts(query: StatisticsQueryDto): Promise<StatisticsProductsResponse> {
+  async getProducts(query: StatisticsQueryDto, scope: DataScope = DEMO_SCOPE.ALL): Promise<StatisticsProductsResponse> {
     const context = this.context(query);
-    const seriesPair = await this.loadPair(context, (window) => this.statisticsRepository.getSalesTimeSeries(window.from, window.to, context.query.interval));
-    const [products, alerts] = await Promise.all([this.statisticsRepository.getTopProducts(context.current.from, context.current.to, this.limit(context)), this.statisticsRepository.getInventoryAlerts()]);
+    const seriesPair = await this.loadPair(context, (window) => this.statisticsRepository.getSalesTimeSeries(window.from, window.to, context.query.interval, scope));
+    const [products, alerts] = await Promise.all([this.statisticsRepository.getTopProducts(context.current.from, context.current.to, this.limit(context), scope), this.statisticsRepository.getInventoryAlerts()]);
     const currentTotals = totals(seriesPair.current);
     const previousTotals = totals(seriesPair.previous);
     return mapProductsResponse(this.metadata(context), {
@@ -73,9 +74,9 @@ export class StatisticsService {
     }, products, seriesPair.current, alerts);
   }
 
-  async getCustomers(query: StatisticsQueryDto): Promise<StatisticsCustomersResponse> {
+  async getCustomers(query: StatisticsQueryDto, scope: DataScope = DEMO_SCOPE.ALL): Promise<StatisticsCustomersResponse> {
     const context = this.context(query);
-    const pair = await this.loadPair(context, (window) => this.statisticsRepository.getTopCustomers(window.from, window.to, this.limit(context)));
+    const pair = await this.loadPair(context, (window) => this.statisticsRepository.getTopCustomers(window.from, window.to, this.limit(context), scope));
     const currentTotals = customerTotals(pair.current);
     const previousTotals = customerTotals(pair.previous);
     return mapCustomersResponse(this.metadata(context), {
@@ -84,9 +85,9 @@ export class StatisticsService {
     }, pair.current);
   }
 
-  async getCoupons(query: StatisticsQueryDto): Promise<StatisticsCouponsResponse> {
+  async getCoupons(query: StatisticsQueryDto, scope: DataScope = DEMO_SCOPE.ALL): Promise<StatisticsCouponsResponse> {
     const context = this.context(query);
-    const pair = await this.loadPair(context, (window) => this.statisticsRepository.getCouponStats(window.from, window.to));
+    const pair = await this.loadPair(context, (window) => this.statisticsRepository.getCouponStats(window.from, window.to, scope));
     const currentTotals = couponTotals(pair.current);
     const previousTotals = couponTotals(pair.previous);
     return mapCouponsResponse(this.metadata(context), {

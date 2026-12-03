@@ -1,4 +1,4 @@
-import { productCreateSchema, publicProductListQuerySchema } from "./catalog.schemas";
+import { productCreateSchema, productUpdateSchema, publicProductListQuerySchema } from "./catalog.schemas";
 
 const baseProduct = {
   categoryIds: ["category-1"],
@@ -35,10 +35,22 @@ describe("catalog product schemas", () => {
     ]);
   });
 
+  it.each([
+    ["create", productCreateSchema, baseProduct],
+    ["update", productUpdateSchema, { ...baseProduct, id: "product-1" }],
+  ])("sanitizes the description on %s", (_operation, schema, input) => {
+    const description = '<p onclick="x">Safe&nbsp;copy &amp; more</p><script>alert(1)</script><!-- x-crm:start -->@import url(a);';
+    expect(schema.parse({ ...input, description }).description).toBe("<p>Safe copy &amp; more</p>");
+  });
+
+  it("rejects a description with too little content once sanitized", () => {
+    expect(productCreateSchema.safeParse({ ...baseProduct, description: "<style>.a{color:red}</style><p>ok</p>" }).success).toBe(false);
+  });
+
   it("validates and deduplicates public listing filters", () => {
     expect(publicProductListQuerySchema.parse({ brandSlugs: "ena,star-nutrition,ena", limit: "100" })).toMatchObject({
       brandSlugs: ["ena", "star-nutrition"],
-      limit: 100,
+      limit: 48,
     });
     expect(publicProductListQuerySchema.safeParse({ limit: 101 }).success).toBe(false);
     expect(publicProductListQuerySchema.safeParse({ minPrice: 20, maxPrice: 10 }).success).toBe(false);

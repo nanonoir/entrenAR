@@ -49,6 +49,8 @@ export interface CheckoutOrderPaymentCreateInput {
 export interface CheckoutPaymentAttemptCreateInput {
   clientKey: string;
   expectedAmount: number;
+  /** Pre-assigned so a durable wake-up could be admitted before the transaction. */
+  id?: string;
   orderId: string;
   providerIdempotencyKey: string;
   requestHash: string;
@@ -193,6 +195,7 @@ export class CheckoutOrderRepository {
         clientKey: input.clientKey,
         currency: payment.currency,
         expectedAmount: input.expectedAmount,
+        ...(input.id ? { id: input.id } : {}),
         paymentId: payment.id,
         providerIdempotencyKey: input.providerIdempotencyKey,
         requestHash: input.requestHash,

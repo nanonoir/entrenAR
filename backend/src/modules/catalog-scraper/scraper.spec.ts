@@ -24,6 +24,16 @@ describe("Entreno scraper primitives", () => {
     expect(result.categories).toEqual([]);
   });
 
+  it("normalizes the current NubeSDK shape with quoted keys and escaped strings", async () => {
+    const html = await readFile(join(__dirname, "fixtures", "product-quoted-sdk.html"), "utf8");
+    const result = parseProductHtml("https://x/productos/a", html);
+    expect(result.sourceProduct?.brand).toBe("BALBOAFIT");
+    expect(result.sourceProduct?.variants).toEqual([
+      expect.objectContaining({ id: "1517758997", sku: "BALBOAFIT-MUÑEQUERA-NEGRO-S", stockMode: "TRACKED", quantity: 0, price: 26730, compareAtPrice: 34749, imageId: "1185047815", logistics: { weightGrams: 100, heightCm: 5, widthCm: 10, lengthCm: 3 } }),
+      expect.objectContaining({ id: "1517759000", quantity: 9, imageId: "1185049244" }),
+    ]);
+  });
+
   it("fails closed on malformed state and does not parse the SDK script as a variant", () => {
     expect(() => parseProductHtml("https://x/productos/a", '<script id="product-state">{bad}</script><script id="nube-sdk-script">sku</script>')).toThrow("Malformed structured product state.");
     expect(() => parseProductHtml("https://x/productos/a", '<script id="product-state">{"variants":[]}</script>')).toThrow("Malformed structured product state.");
