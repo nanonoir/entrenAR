@@ -27,7 +27,7 @@ Release each Neon branch independently from a non-production operator process, a
 8. `showcase:provision-admins` (purpose `showcase-provision-admins`). Set `OWNER_ADMIN_EMAIL`, `DEMO_ADMIN_EMAILS` (exactly one entry), `OWNER_ADMIN_PASSWORD` and `DEMO_ADMIN_PASSWORD` only in this operator process.
 9. As the table-owning role, apply `backend/prisma/ops/runtime-role.sql`, then `backend/prisma/ops/verify-runtime-role.sql`; provision the `entrenar_runtime` password separately.
 10. Set the Vercel variables (runtime `DATABASE_URL` as the runtime role over the pooled URL, `SHOWCASE_MODE=true`, `OWNER_ADMIN_EMAIL`, `DEMO_ADMIN_EMAILS`, `SHOWCASE_BASELINE_DB_FINGERPRINT`, `SHOWCASE_BASELINE_SHA256`, and `SHOWCASE_SANDBOX_PAYMENTS` only with the Sandbox pins; see [vercel-backend-staging](../operations/vercel-backend-staging.md)). Never set the admin passwords there.
-11. Enable the cron last (`SHOWCASE_RESET_CRON_ENABLED=true`).
+11. Enable the cron last (`SHOWCASE_RESET_CRON_ENABLED=true` on the API project). Production and staging use separate Neon Free projects (`EntrenAR-prod` for `entrenar.shop`; the original project is staging-only after the 2026-12 egress incident). Hosted reset runs daily via Vercel Cron (`0 6 * * *`, `GET /api/v1/internal/scheduler/cron`); payment fallback uses `PAYMENT_FALLBACK_CRON_ENABLED` on the same schedule. See [Production Showcase](../../exec-plans/completed/production-showcase.md) and [Neon egress recovery](../../exec-plans/completed/showcase-neon-egress.md).
 
 Each purpose manifest is JSON (at most 16 KiB, exact keys, no unknown keys):
 

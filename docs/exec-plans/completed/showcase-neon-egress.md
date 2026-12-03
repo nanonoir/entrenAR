@@ -83,7 +83,7 @@ Not recovered: orders, payments and other activity created in the old production
 - [x] Implement bounded public queries and caching on `fix/catalog-query-egress`. Results below.
 - [x] Prepare the isolated production database `EntrenAR-prod` (see above).
 - [x] Cut over to the isolated production database `EntrenAR-prod` (2026-12-03, commit `f9812ca`). Evidence under "Cutover".
-- [ ] Monitor transfer and verify scheduled recovery; resolve the UNKNOWN attempt on `EN-20261203-1785C4B0`.
+- [x] Monitor transfer and verify scheduled recovery; resolve the UNKNOWN attempt on `EN-20261203-1785C4B0` (resolved 2026-12-03; reconcile backoff deployed `dpl_6fTGUGPZwtmwV9cw2PhHXaBYM1oV`). Ongoing Neon transfer and compute monitoring tracked as follow-up below.
 
 ## Validation
 
@@ -150,10 +150,6 @@ Deployed commit `f9812ca` from `fix/catalog-query-egress`. No pending migrations
 - Earlier attempt `EN-20261203-1785C4B0` (11:50Z): payment create returned `provider_transient` and the attempt is `UNKNOWN`. A Mercado Pago search by external reference returns no order, so nothing was charged. Reconciliation keeps polling (about every 30 seconds via QStash), and the order holds one unit of stock until expiry or admin resolution.
 - Neon transfer reading at 2026-12-03T12:03:19Z: 106.65 kB network transfer, 0.08 CU-hrs, 34.39 MB storage.
 
-## Final Implementation Outcome
-
-Cut over to `EntrenAR-prod` with bounded catalog queries and a 300-second public read cache. Monitoring of transfer and scheduled recovery remains open.
-
 ## Description sanitization and untracked-stock quantity (2026-12-03)
 
 Branch `fix/catalog-description-sanitize`. Policy and entry points: `backend/src/modules/catalog/description-sanitizer.ts`, used by the scraper, catalog import and promotion extract.
@@ -196,3 +192,26 @@ Follow-up the same day: admin product create, edit and duplicate apply the same 
 - 19:41 UTC: transfer 44,562,286 B (+3.06 MB in 4 h), compute 5,379 s, active 21,352 s; endpoint idle, last active 18:59:12Z, suspended 19:04:17Z (~5 min idle suspend confirmed).
 - Production runtime logs (Hobby retains ~30 min; 926 lines sampled): zero `scheduler` requests, so no recurring 5-min `/internal/scheduler/qstash` calls.
 - 2026-12-03T14:41Z: Resolved stuck order EN-20261203-1785C4B0 via owner `POST /admin/sales/:id/payment/resolve-unknown` (provider re-check found no order): attempt 1 CANCELLED, order CANCELLED, unresolvedReconciliation=false; stock-ledger entry and post-resolution log cadence still pending verification (admin login rate-limited).
+
+## Final Implementation Outcome
+
+### Implemented
+
+Neon Free transfer on project `snowy-wind-27395331` was exhausted (5 GB/month; allowance resets **2027-01-01 UTC**). That project is **staging-only**; production runs on a separate Neon Free project **EntrenAR-prod** (`curly-firefly-05708638`). Root cause: full-catalog reads per request (~24.5 MB/home load at `a0524b6`). Mitigations shipped: PostgreSQL-bounded public listings (`public-catalog-read.ts`), 300 s anonymous server-side cache, `robots.txt`, Vercel WAF rate limits (web 60/min search/filter, API 120/min catalog with `node` UA exemption documented), read-only snapshot fallback (`/catalogo-respaldo`, `NEXT_PUBLIC_CATALOG_SOURCE=snapshot`), description resanitization (427/686, shared sanitizer), infinite-stock UI quantity cap 99, reconcile retry backoff plus daily pending pass (API `dpl_6fTGUGPZwtmwV9cw2PhHXaBYM1oV`). Production was rebuilt from the pre-CRM dump with a fresh import receipt and new CRM seed on `EntrenAR-prod` (cutover 2026-12-03, commit `f9812ca`).
+
+### Deviations from Design
+
+- Post-release Sandbox orders and CRM mutations on the old production database were not migrated; accepted when cutting over to the isolated project.
+
+### Validation
+
+- Egress harness before/after measurements and parity specs (`public-catalog-read.parity.spec.ts`) recorded in this plan.
+- Cutover smoke, Sandbox purchase `EN-20261203-BF03D9BD`, fallback promotion checks, sanitization deploy checks, and reconcile backoff rollout evidence recorded above.
+- WAF and automatic Vercel cron behavior: **not verified in production logs** (see Follow-up).
+
+### Follow-up
+
+- **24 h Neon compute-hours** on `EntrenAR-prod` (4 h sample projected ~95 CU-hrs/month vs Free 100 — risk; if sustained **>70 CU-hrs/month**, extend edge caching).
+- Confirm which traffic wakes the database under normal idle (QStash reconcile vs public browse).
+- Verify WAF catalog rate-limit **UA `node` exemption** in Vercel firewall logs.
+- Production **daily Vercel cron** automatic observation (shared with [Production Showcase Deployment](../completed/production-showcase.md)).

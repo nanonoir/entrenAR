@@ -89,6 +89,24 @@ Record deployed evidence in order: (1) backend liveness and readiness on the iso
 
 ## Final Implementation Outcome
 
-Delivery exception: the owner approved one draft PR to `main` above the normal 600-line limit. The diff contains 12,754 authored code and test lines (+12,433 / −321), excluding documentation and lockfiles. Keeping the release together lets reviewers compare the deployed showcase and its verification evidence as one unit. This exception does not waive the cron acceptance gate or authorize a merge.
+### Implemented
 
-Production API and storefront were deployed from `a0524b6` with HTTPS on `entrenar.shop` and `www.entrenar.shop`. At release, Sandbox payment `EN-20261203-D8138626` was approved, Mercado Pago delivered `order.processed` with HTTP 200 to `entrenar-api.vercel.app`, and an unsigned webhook returned 401. The interrupted-publication exercise is complete for synthetic order `EN-20261203-AB167C72` (commit `275d4b0`): recovery republished the same expiry generation, both callbacks returned HTTP 200, the order was cancelled, and the ledger recorded exactly one compensation. The automatic Vercel cron request was observed in staging, not yet verified in production. `api.entrenar.shop` was not attached; the API remains on `entrenar-api.vercel.app`. For the subsequent Neon transfer incident and current recovery status, see [Restore the showcase and reduce Neon transfer](./showcase-neon-egress.md).
+Production is live at `https://entrenar.shop` (web) and `https://entrenar-api.vercel.app` (API) with Sandbox-only card payments, daily showcase reset wiring, QStash-backed payment scheduling, sealed baseline and hosted reset, and GitHub Actions pre-merge gates. Staging and production deployed acceptance evidence are recorded in this plan (catalog, Sandbox checkout on desktop and mobile, webhooks, expiry and compensation, manual cron reset with same-day duplicate skip on staging, rollback on API, custom domains). The interrupted-publication exercise passed in disposable infrastructure (`EN-20261203-67ADDEF2`) and in the committed fault harness (`EN-20261203-AB167C72`). Independent review accepted the release; the owner authorized merging PR #215 to `main` before the automatic production cron observation completes. The owner approved one draft PR above the normal 600-line limit (12,754 authored code and test lines, +12,433 / −321, excluding documentation and lockfiles) so reviewers can compare deployment and verification as one unit.
+
+### Deviations from Design
+
+- `api.entrenar.shop` was not attached; the API remains on `entrenar-api.vercel.app`.
+- Production web rollback was not exercised at initial promotion; rollback was exercised later via read-only catalog fallback promotions during the Neon transfer incident.
+- Hosted daily reset restores inventory to the sealed baseline per the [data-baseline design](../../design-docs/2026-12-02-production-showcase-data-baseline.md), not a full catalog re-import.
+
+### Validation
+
+- Deployed staging and production checks recorded in Progress Tracking and Validation sections above.
+- Backend CI run `47040470893` passed after suite fixes.
+- Interrupted-publication acceptance: passed (deployed disposable run and committed harness).
+- Automatic daily Vercel cron (`0 6 * * *`): staging observed (`vercel-cron/1.0`, 2026-12-03); **production automatic run not yet verified** (see Follow-up).
+
+### Follow-up
+
+- After the next **06:00 UTC** production cron: confirm an automatic `vercel-cron/1.0` invocation, `fallback.pending` reported for payment recovery where applicable, and same-day duplicate reset skipped.
+- Neon transfer recovery and bounded catalog reads: [Restore the showcase and reduce Neon transfer](../completed/showcase-neon-egress.md).

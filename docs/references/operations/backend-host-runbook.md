@@ -1,6 +1,6 @@
 # Backend host runbook (production showcase)
 
-Operational guide for running the NestJS backend on a single Docker host. It is a procedure only: no host has been provisioned and nothing here has been executed. Context: [ExecPlan](../../exec-plans/active/production-showcase.md) and [PRD](../prds/production-ready.md).
+Operational guide for running the NestJS backend on a single Docker host. It is a procedure only: no host has been provisioned and nothing here has been executed. Context: [ExecPlan](../../exec-plans/completed/production-showcase.md) and [PRD](../prds/production-ready.md).
 
 ## Artifacts
 

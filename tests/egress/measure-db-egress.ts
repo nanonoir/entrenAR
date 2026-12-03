@@ -17,7 +17,7 @@ const backend = join(root, "backend");
 const database = "egress";
 const password = randomBytes(16).toString("hex");
 
-// Production-size catalog (docs/exec-plans/active/showcase-neon-egress.md).
+// Production-size catalog (docs/exec-plans/completed/showcase-neon-egress.md).
 const SIZE = { products: 686, variants: 1169, images: 4254, links: 2230 } as const;
 // Calibrates one full catalog read to the ~3.5 MB measured on the restored backup.
 const DESCRIPTION_CHARS = 2350;

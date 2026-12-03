@@ -1,6 +1,6 @@
 # Vercel backend staging (NestJS API)
 
-Procedure for a separate Vercel Hobby project serving the NestJS API. Deployed as `entrenar-api-staging` (see the ExecPlan progress for evidence). Context: [ExecPlan](../../exec-plans/active/production-showcase.md), [PRD](../prds/production-ready.md). The Docker host path ([runbook](./backend-host-runbook.md)) and local Compose are unchanged.
+Procedure for a separate Vercel Hobby project serving the NestJS API. Deployed as `entrenar-api-staging` (see the ExecPlan progress for evidence). Context: [ExecPlan](../../exec-plans/completed/production-showcase.md), [PRD](../prds/production-ready.md). The Docker host path ([runbook](./backend-host-runbook.md)) and local Compose are unchanged.
 
 ## Project settings
 

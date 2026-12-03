@@ -24,10 +24,10 @@ Concrete unresolved technical debt items tracked across the EntrenAR repository.
 - **Impact**: Product cards display placeholder visuals in select categories during offline or preview runs.
 - **Reference**: `docs/references/prds/realistic-showcase-seeder-and-media.md`.
 
-### 5. Automated Showcase CRM Reset Simulator
-- **Context**: The hourly showcase data reset mechanism for public demo environments is specified but remains pending full implementation and cron scheduling.
-- **Impact**: Showcase demo modifications accumulate until manual database re-seeding occurs.
-- **Reference**: `docs/design-docs/2026-09-24-showcase-crm-data-reset-hourly.md`.
+### 5. Production showcase daily cron observation (automatic Vercel run)
+- **Context**: Hosted daily reset is registered on `entrenar-api` (`0 6 * * *`) with `SHOWCASE_RESET_CRON_ENABLED`. Staging observed an automatic `vercel-cron/1.0` invocation on 2026-12-03; production manual runs passed, but the **first automatic production** run after release was not verified (reset result, `fallback.pending`, same-day duplicate skip).
+- **Impact**: Until observed, operators cannot confirm unattended daily recovery and baseline restore in production.
+- **Reference**: `docs/exec-plans/completed/production-showcase.md`, `backend/vercel.json`, `backend/src/modules/payments/scheduling/scheduler.controller.ts`.
 
 ### 6. Variant Name Normalization Telemetry Distinction (`customNames`)
 - **Context**: In `backend/src/modules/catalog/variant-name-normalization.ts`, `planVariantNameNormalization` classifies any non-empty variant name that differs from the SKU as custom (`customNames`). Re-running the script against an already-normalized database counts previously normalized names under `customNames` rather than distinguishing previously normalized records from user-defined custom names.
@@ -109,7 +109,27 @@ Concrete unresolved technical debt items tracked across the EntrenAR repository.
 - **Impact**: A loaded machine can fail this integration case without a product defect. Re-run it on an otherwise idle disposable database before treating a timeout as a regression.
 - **Reference**: `backend/test/showcase-reset.integration-spec.ts`.
 
+### 24. Neon Free compute and transfer headroom (`EntrenAR-prod`)
+- **Context**: After cutover, a 4 h sample projected ~95 CU-hrs/month versus the Free 100 CU-hr cap. Unresolved reconcile polling previously prevented scale-to-zero; backoff and daily fallback are deployed (`dpl_6fTGUGPZwtmwV9cw2PhHXaBYM1oV`), but **24 h sustained measurement** and monthly transfer trend are still open. If sustained usage exceeds ~70 CU-hrs/month, extend edge caching.
+- **Impact**: Risk of Neon compute or transfer limits suspending production again.
+- **Reference**: `docs/exec-plans/completed/showcase-neon-egress.md`, `src/lib/api/catalog/public-catalog-read-cache.ts`.
+
+### 25. Vercel WAF catalog rate limit — `node` UA exemption verification
+- **Context**: Documented rules exempt User-Agent `node` for server-side Next.js catalog fetches while rate-limiting abusive clients. No production firewall log evidence confirms the exemption works as intended.
+- **Impact**: Misconfigured rules could throttle legitimate SSR catalog traffic or fail to limit bots.
+- **Reference**: `docs/exec-plans/completed/showcase-neon-egress.md`.
+
+### 26. Neon production idle wake attribution
+- **Context**: Operations need a verified breakdown of what keeps `EntrenAR-prod` compute active (public catalog SSR/cache miss, QStash reconcile/expiry, admin, cron) versus healthy 5-minute scale-to-zero after the reconcile backoff deploy.
+- **Impact**: Without attribution, compute overruns are hard to prevent before hitting the Free CU-hr cap.
+- **Reference**: `docs/exec-plans/completed/showcase-neon-egress.md`, `backend/src/modules/payments/scheduling/payment-scheduled-work.handlers.ts`.
+
 ## Resolved Items
+
+### 5. Automated Showcase CRM Reset Simulator (hourly design superseded)
+- **Context**: The legacy design specified an hourly CRM reset on a self-hosted worker.
+- **Resolution**: Production showcase uses a **daily** hosted reset via Vercel Cron (`SHOWCASE_RESET_CRON_ENABLED`) and sealed baseline restore; see `docs/exec-plans/completed/production-showcase.md`. Automatic production cron observation remains open (active item 5).
+- **Reference**: `docs/design-docs/2026-09-24-showcase-crm-data-reset-hourly.md`, `docs/design-docs/2026-12-02-production-showcase-data-baseline.md`.
 
 ### 12. CRM Showcase Runtime Verification (Resolved: 2026-10-09)
 - **Context**: The initial isolated runtime verification was blocked due to pre-existing administrative authentication rows and unconfigured commerce prerequisites.
