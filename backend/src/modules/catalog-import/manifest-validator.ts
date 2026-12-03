@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { sanitizeDescription } from "../catalog/description-sanitizer";
 import { deriveVariantLabel, isPlaceholderVariantName } from "../catalog/variant-label";
 
 const STOCK_MODE = {
@@ -161,7 +162,7 @@ export function normalizeCatalogImportManifest(input: unknown): CatalogImportPla
       ...product,
       variants: product.variants.map((variant) => ({ ...variant, name: isPlaceholderVariantName(variant.name, variant.sku) ? deriveVariantLabel(product.variantProperties, variant.attributes) ?? (product.variantProperties.length === 0 ? product.name : variant.name) : variant.name })),
       publicSlug,
-      descriptionHtml: sanitizeHtml(product.descriptionHtml ?? ""),
+      descriptionHtml: sanitizeDescription(product.descriptionHtml ?? ""),
       missingLogistics: product.heightCm === undefined || product.widthCm === undefined || product.lengthCm === undefined,
     };
   });
@@ -172,23 +173,6 @@ export function normalizeCatalogImportManifest(input: unknown): CatalogImportPla
 
 function issue(productSlug: string, field: string, code: string, message: string, key?: string): CatalogImportIssue {
   return { productSlug, field, ...(key ? { key } : {}), code, message };
-}
-
-const SAFE_TAGS = new Set(["a", "br", "em", "h2", "h3", "li", "ol", "p", "strong", "ul"]);
-
-export function sanitizeHtml(value: string): string {
-  return value
-    .replace(/<\/?([a-z0-9-]+)(?:\s[^>]*)?>/gi, (tag, name: string) => {
-      if (!SAFE_TAGS.has(name.toLowerCase())) return "";
-      if (tag.startsWith("</")) return `</${name.toLowerCase()}>`;
-      if (name.toLowerCase() === "br") return "<br>";
-      if (name.toLowerCase() === "a") {
-        const href = tag.match(/href\s*=\s*["']([^"']+)["']/i)?.[1];
-        return href && /^(https?:|mailto:)/i.test(href) ? `<a href="${href}">` : "<a>";
-      }
-      return `<${name.toLowerCase()}>`;
-    })
-    .replace(/javascript:/gi, "");
 }
 
 export function stockModeForVariant(variant: CatalogImportVariant): StockMode {

@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { getMaxPurchaseQuantity } from "@/lib/cart-quantity";
 import {
   findVariantByOptions,
   getInitialOptionSelection,
@@ -54,7 +55,7 @@ export function useProductVariantSelection(product: VariantSelectableProduct) {
   const price = product.price;
   const compareAtPrice = product.compareAtPrice;
   const outOfStock = !selectedVariant || selectedVariant.stock <= 0;
-  const maxQuantity = selectedVariant?.stock ?? 1;
+  const maxQuantity = getMaxPurchaseQuantity(selectedVariant?.stock ?? 1);
 
   function selectVariant(nextVariantId: string) {
     setVariantId(nextVariantId);

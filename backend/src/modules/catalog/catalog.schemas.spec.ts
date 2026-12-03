@@ -1,4 +1,4 @@
-import { productCreateSchema, publicProductListQuerySchema } from "./catalog.schemas";
+import { productCreateSchema, productUpdateSchema, publicProductListQuerySchema } from "./catalog.schemas";
 
 const baseProduct = {
   categoryIds: ["category-1"],
@@ -33,6 +33,18 @@ describe("catalog product schemas", () => {
     expect(result.variantProperties).toEqual([
       { id: "color", name: "Color", values: [{ id: "black", label: "Black" }] },
     ]);
+  });
+
+  it.each([
+    ["create", productCreateSchema, baseProduct],
+    ["update", productUpdateSchema, { ...baseProduct, id: "product-1" }],
+  ])("sanitizes the description on %s", (_operation, schema, input) => {
+    const description = '<p onclick="x">Safe&nbsp;copy &amp; more</p><script>alert(1)</script><!-- x-crm:start -->@import url(a);';
+    expect(schema.parse({ ...input, description }).description).toBe("<p>Safe copy &amp; more</p>");
+  });
+
+  it("rejects a description with too little content once sanitized", () => {
+    expect(productCreateSchema.safeParse({ ...baseProduct, description: "<style>.a{color:red}</style><p>ok</p>" }).success).toBe(false);
   });
 
   it("validates and deduplicates public listing filters", () => {

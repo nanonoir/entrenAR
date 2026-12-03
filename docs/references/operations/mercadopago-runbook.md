@@ -141,6 +141,8 @@ When a card submission experiences a network disconnect or provider timeout:
 1. The attempt transitions to `UNKNOWN`. Stock is **retained**; new customer attempts on that order are blocked.
 2. Background reconciliation queries the provider periodically (`PaymentReconciliationService`).
 3. If still unresolved after 30 minutes, `attentionRequiredAt` is flagged on the order.
+   - With the durable (QStash) scheduler, an unresolved read retries no sooner than 15 minutes later, and the first read at or after 30 minutes flags the order and **stops automatic polling**. From then on a webhook, the admin action below or the daily cron settles it: with `PAYMENT_FALLBACK_CRON_ENABLED=true` the cron re-reads up to 10 such attempts (also pending ones with no live scheduled wake) once a day and applies any provider outcome. Attempts in other unsettled states whose reads fail back off 15 min → 1 h → 6 h; `PROCESSING`/`ACTION_REQUIRED` reads are at least 15 min apart after the first 10 minutes.
+   - An expiry whose provider re-read keeps failing backs off 15 min → 1 h → 6 h. After 24 hours past the window it flags `unverified_expiry` and stops without releasing stock; check the Mercado Pago panel, then cancel the sale.
 4. **Resolution Procedure**:
    - The operator logs into the Mercado Pago merchant panel and searches for the order number or external reference.
    - If confirmed that no charge occurred and none can succeed, the admin opens the sale in `/admin/ventas/[id]`.

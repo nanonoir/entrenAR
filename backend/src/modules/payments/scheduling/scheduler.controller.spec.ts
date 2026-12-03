@@ -9,7 +9,16 @@ import { PrismaModule } from "../../../common/prisma/prisma.module";
 import { PrismaService } from "../../../common/prisma/prisma.service";
 import { loadAppConfig } from "../../../config/app.config";
 import { PaymentsModule } from "../payments.module";
-import { emptyFallbackDomainResult, PAYMENT_CRON_WORK_BUDGET_MS } from "./payment-cron-fallback.service";
+import type { PaymentNotificationProcessorService } from "../payment-notification-processor.service";
+import type { PaymentReconciliationService } from "../payment-reconciliation.service";
+import {
+  emptyFallbackDomainResult,
+  FINANCIAL_WORK_MARGIN_MS,
+  INBOX_WORK_MARGIN_MS,
+  PAYMENT_CRON_TOTAL_BUDGET_MS,
+  PAYMENT_CRON_WORK_BUDGET_MS,
+  PaymentCronFallbackService,
+} from "./payment-cron-fallback.service";
 import { QSTASH_MAX_BODY_BYTES } from "./qstash.verifier";
 import { ScheduledWorkRepository } from "./scheduled-work.repository";
 import type { ScheduledWorkRunner } from "./scheduled-work.runner";
@@ -40,7 +49,7 @@ const RESET_REPORT = {
 };
 
 const DOMAIN_OK = { ...emptyFallbackDomainResult(), processed: 1 };
-const FALLBACK_RESULT = { financial: { ...DOMAIN_OK, needsContinuation: true }, inbox: DOMAIN_OK };
+const FALLBACK_RESULT = { financial: { ...DOMAIN_OK, needsContinuation: true }, inbox: DOMAIN_OK, pending: DOMAIN_OK };
 
 function build(options: { runtime?: Partial<SchedulerRuntime>; handlers?: ScheduledWorkHandlers; deliver?: unknown; recover?: unknown; reset?: unknown; fallback?: unknown } = {}) {
   const runtime = loadSchedulerRuntime(QSTASH_ENV);
@@ -164,7 +173,7 @@ describe("SchedulerController.cron", () => {
     expect(runner.recover).not.toHaveBeenCalled();
   });
 
-  it("runs reset first and passes fallback the original deadline after reset and recovery delays", async () => {
+  it("runs reset first and still gives every fallback domain a claim after slow reset and recovery", async () => {
     jest.useFakeTimers();
     try {
       const { controller, fallbackRunner, resetRunner, runner } = build({ runtime: { paymentFallback: true, showcaseReset: true } });
@@ -178,14 +187,51 @@ describe("SchedulerController.cron", () => {
         return SUMMARY;
       });
 
+      // Worst case: inbox and financial each use their whole work margin before pending gets its turn.
+      const slow = (ms: number) => async () => {
+        await new Promise<void>((resolve) => setTimeout(resolve, ms));
+        return "applied" as const;
+      };
+      const inbox = { processDueOne: jest.fn().mockResolvedValue(null).mockImplementationOnce(slow(INBOX_WORK_MARGIN_MS)) };
+      const reconciliation = {
+        reconcileFinancialDueOne: jest.fn().mockResolvedValue(null).mockImplementationOnce(slow(FINANCIAL_WORK_MARGIN_MS)),
+        reconcileUnresolvedDueOne: jest.fn().mockResolvedValue(null).mockImplementationOnce(slow(0)),
+      };
+      const service = new PaymentCronFallbackService(
+        inbox as unknown as PaymentNotificationProcessorService, reconciliation as unknown as PaymentReconciliationService,
+      );
+      fallbackRunner.run.mockImplementationOnce((stopAt: number) => service.run(stopAt));
+
       const result = controller.cron(`Bearer ${SECRET}`);
       expect(resetRunner.runForCron).toHaveBeenCalledTimes(1);
       expect(runner.recover).not.toHaveBeenCalled();
       expect(fallbackRunner.run).not.toHaveBeenCalled();
       await jest.runAllTimersAsync();
-      await expect(result).resolves.toMatchObject({ reset: RESET_RESULT, status: "recovered" });
-      expect(performance.now() - start).toBe(32_000);
-      expect(fallbackRunner.run).toHaveBeenCalledWith(start + PAYMENT_CRON_WORK_BUDGET_MS);
+      await expect(result).resolves.toMatchObject({
+        fallback: { financial: { processed: 1 }, inbox: { processed: 1 }, pending: { processed: 1 } },
+        reset: RESET_RESULT,
+        status: "recovered",
+      });
+      expect(fallbackRunner.run).toHaveBeenCalledWith(start + 32_000 + PAYMENT_CRON_WORK_BUDGET_MS);
+      expect(performance.now() - start).toBeLessThan(PAYMENT_CRON_TOTAL_BUDGET_MS);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("never extends the fallback past the invocation budget", async () => {
+    jest.useFakeTimers();
+    try {
+      const { controller, fallbackRunner, runner } = build({ runtime: { paymentFallback: true } });
+      const start = performance.now();
+      runner.recover.mockImplementationOnce(async () => {
+        await new Promise<void>((resolve) => setTimeout(resolve, 200_000));
+        return SUMMARY;
+      });
+      const result = controller.cron(`Bearer ${SECRET}`);
+      await jest.runAllTimersAsync();
+      await result;
+      expect(fallbackRunner.run).toHaveBeenCalledWith(start + PAYMENT_CRON_TOTAL_BUDGET_MS);
     } finally {
       jest.useRealTimers();
     }
@@ -197,6 +243,7 @@ describe("SchedulerController.cron", () => {
       const fallback = {
         financial: { ...DOMAIN_OK, failures: 1, needsContinuation: true, unresolved: 1 },
         inbox: { ...DOMAIN_OK, needsContinuation: true, retries: 1 },
+        pending: DOMAIN_OK,
       };
       const { controller } = build({ fallback, runtime: { paymentFallback: true } });
       await expect(controller.cron(`Bearer ${SECRET}`)).resolves.toMatchObject({ fallback, ok: true });

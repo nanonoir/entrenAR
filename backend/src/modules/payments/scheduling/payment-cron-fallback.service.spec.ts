@@ -15,7 +15,7 @@ import {
 
 function build() {
   const inbox = { processDueOne: jest.fn().mockResolvedValue(null) };
-  const reconciliation = { reconcileFinancialDueOne: jest.fn().mockResolvedValue(null) };
+  const reconciliation = { reconcileFinancialDueOne: jest.fn().mockResolvedValue(null), reconcileUnresolvedDueOne: jest.fn().mockResolvedValue(null) };
   const service = new PaymentCronFallbackService(inbox as unknown as PaymentNotificationProcessorService, reconciliation as unknown as PaymentReconciliationService);
   return { inbox, reconciliation, service };
 }
@@ -34,6 +34,7 @@ describe("PaymentCronFallbackService", () => {
     await expect(service.run(PAYMENT_CRON_WORK_BUDGET_MS)).resolves.toEqual({
       financial: { ...emptyFallbackDomainResult(), failures: 1, needsContinuation: true, processed: 3, unresolved: 1 },
       inbox: { ...emptyFallbackDomainResult(), needsContinuation: true, processed: 3, retries: 1 },
+      pending: emptyFallbackDomainResult(),
     });
   });
 
@@ -81,6 +82,18 @@ describe("PaymentCronFallbackService", () => {
     });
     expect(inbox.processDueOne).toHaveBeenCalledTimes(1);
     expect(reconciliation.reconcileFinancialDueOne).toHaveBeenCalledTimes(1);
+  });
+
+  it("re-reads at most one batch of unresolved attempts, isolated from the other domains", async () => {
+    jest.spyOn(Logger.prototype, "error").mockImplementation(() => undefined);
+    const { inbox, reconciliation, service } = build();
+    inbox.processDueOne.mockRejectedValueOnce(new Error("down"));
+    reconciliation.reconcileUnresolvedDueOne.mockResolvedValue("unresolved");
+    await expect(service.run(PAYMENT_CRON_WORK_BUDGET_MS)).resolves.toMatchObject({
+      inbox: { failed: true },
+      pending: { failed: false, processed: PAYMENT_CRON_FALLBACK_BATCH, unresolved: PAYMENT_CRON_FALLBACK_BATCH },
+    });
+    expect(reconciliation.reconcileUnresolvedDueOne).toHaveBeenCalledTimes(PAYMENT_CRON_FALLBACK_BATCH);
   });
 
   it("isolates domain errors and preserves earlier outcomes without exposing details", async () => {
