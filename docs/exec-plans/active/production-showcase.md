@@ -55,7 +55,9 @@ Deliver production hardening, sanitized catalog migration, infrastructure, CI/CD
 - [x] Verify detached Sandbox expiry (`EN-20261203-34A0132D`): with the shopper tab closed, QStash-backed work completed 2,494 ms after its persisted deadline, cancelled the order and produced one exact compensation for its one deduction.
 - [x] Verify the deployed authenticated cron endpoint: the first invocation completed the showcase reset and recovery; the second skipped the duplicate reset for the same UTC day. The automatic Vercel invocation still needs evidence.
 - [x] Smoke-test the mobile storefront at 390 px: home, product, cart and the first checkout step loaded. This does not cover a full mobile Sandbox payment.
-- [ ] Exercise post-commit publication interruption and recovery in isolation without modifying existing shopper rows, and record provider quota/headroom and Neon auto-suspend. Verify production webhook credentials and routing independently of staging.
+- [x] Observe Neon staging compute `Idle` at 0.25 CU after the last payment test, with no browser left open. The verified QStash US account is on Free (1,000 messages per day); the publisher requests two retries per message. A representative headroom check is still required.
+- [ ] Exercise post-commit publication interruption and recovery in isolation without modifying existing shopper rows, and record provider quota headroom. Verify production webhook credentials and routing independently of staging.
+- [x] Confirm Neon `production` is a distinct PostgreSQL 16 branch with zero `public` tables using a read-only query. Prepare fresh catalog run `run-20261203042356691-237d24f2` from the frozen source, with identical manifest/file digests and no staging approvals or import receipt. Production migrations and imports have not started.
 - [x] Deploy the frontend staging project `entrenar-web-staging` with API data sources. The catalog requires `NEXT_PUBLIC_CATALOG_API_BASE_URL`, which has no fallback. Backend CORS is restricted to the staging origin.
 - [ ] Resolve deployment design and confirm account/resource access.
 - [ ] Implement and independently review release changes.
