@@ -3,6 +3,7 @@ import { Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { PriceDisplay } from "@/components/ui/PriceDisplay";
 import { QuantitySelector } from "@/components/ui/QuantitySelector";
+import { getMaxPurchaseQuantity } from "@/lib/cart-quantity";
 import { ProductVisual } from "@/components/shop/products/ProductVisual";
 import { getProductHref } from "@/lib/routes";
 import { cn } from "@/lib/utils";
@@ -63,7 +64,7 @@ export function CartLineItem({
         </div>
         <div className="mt-2 flex items-center justify-between gap-3">
           <QuantitySelector
-            max={item.stock}
+            max={getMaxPurchaseQuantity(item.stock)}
             onChange={(quantity) => onUpdateQuantity(item.productId, item.variantId, quantity)}
             showLabel={false}
             value={item.quantity}
