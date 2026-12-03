@@ -39,8 +39,9 @@ Retain Vercel, R2 and QStash. Keep checkout Sandbox-only and preserve backend au
 - [x] Prepare an independent homepage mitigation (`d5eaba8`): one 12-item best-selling listing request and a scoped unavailable state that omits quick buy when the request fails. Lint, TypeScript and the focused rendered outage regression passed. The existing backend still materializes the full catalog for this one request; do not conflate reduced request count with a bounded database query.
 - [x] Verify the Vercel candidate `dpl_W478qnmB5BbUgksEQVs7FxiLWzuT` before aliasing it. After promotion, both `entrenar.shop` and `www.entrenar.shop` returned HTTP 200, retaining the homepage and showing the featured-products unavailable message. API readiness still returned 503; the approved read-only browse fallback and live recovery remain separate.
 - [x] Promote the approved read-only catalog fallback from `521bbaf` (`dpl_59Nb2f1szZPrhJkcXDqrUUY59V95`). Candidate and public checks passed: homepage links to the fallback, listing pages show 24 products, detail and empty search render, a sampled approved R2 image returns 200, and fallback product pages have no stock, variants or purchase controls. Node 22 harness and production build passed. Live API readiness is still 503.
-- [x] Implement bounded public queries and caching on `fix/catalog-query-egress` (not deployed). Results below.
-- [ ] Validate and cut over to the isolated production database; monitor transfer and verify scheduled recovery.
+- [x] Implement bounded public queries and caching on `fix/catalog-query-egress`. Results below.
+- [x] Cut over to the isolated production database `EntrenAR-prod` (2026-12-03, commit `f9812ca`). Evidence under "Cutover".
+- [ ] Monitor transfer and verify scheduled recovery; resolve the UNKNOWN attempt on `EN-20261203-1785C4B0`.
 
 ## Validation
 
@@ -83,6 +84,17 @@ Limits and crawling: public `limit` above 48 is served as 48 (above 100 is still
 Rollout: deploy the backend before the frontend, because product pages call the new `GET /products/:publicSlug/related`; until then related products show as unavailable.
 
 Semantics: facets, price bounds, totals, ordering and items are compared with the previous in-memory implementation on PostgreSQL (`public-catalog-read.parity.spec.ts`, set `PUBLIC_CATALOG_READ_TEST_DATABASE_URL` to a disposable loopback database). Search casing now follows PostgreSQL ICU. Related products are up to four available products from one query without facets: shared categories (including descendants) first, then the same brand ignoring case, each ordered by best-selling.
+## Cutover (2026-12-03)
+
+Deployed commit `f9812ca` from `fix/catalog-query-egress`. No pending migrations (`prisma migrate status`: 22 applied, up to date), so the runtime-role scripts were not rerun.
+
+- Neon `EntrenAR-prod` (`curly-firefly-05708638`): production compute autoscaling capped at 0.25 ↔ 0.25 CU.
+- `entrenar-api` Production: `DATABASE_URL` set to the `entrenar_runtime` pooled URL; `SHOWCASE_BASELINE_DB_FINGERPRINT` and `SHOWCASE_BASELINE_SHA256` set; `OWNER_ADMIN_EMAIL` and `DEMO_ADMIN_EMAILS` present. Deployment `dpl_BHLNRvAcvmopFMvTNBcB9kKdoB8g` (previous `dpl_FRbjuxW1Tsj5frMut6NU8uAdxPoA`). `/api/v1/health/live`, `/ready` and `/health` (database up) returned 200. Products total 686, `/products/:slug/related` returned 200 with 4 items, an R2 image returned 200 `image/webp`, anonymous admin routes 401, owner and demo admin logins 200 with an authorized probe, unsigned webhook 401.
+- `entrenar-web` Production: `NEXT_PUBLIC_CATALOG_SOURCE` removed. Deployment `dpl_SPpja3AWS6k7JPf7mVDkoXGK33ZE` (previous, read-only fallback: `dpl_C57d4wF6MRb7WQcsRYMpC1GrsgUv`). `entrenar.shop`, `www.entrenar.shop`, `/productos`, a product page with related products, `/robots.txt` and `/api/catalog/offers` returned 200, and purchase controls are present.
+- Sandbox purchase `EN-20261203-BF03D9BD`: approved; order `CONFIRMED`, payment `PAID`, ARS 21,999. Signed webhook returned 200 at 12:02:03Z. QStash had 22 messages for the day, with no retry storm.
+- Earlier attempt `EN-20261203-1785C4B0` (11:50Z): payment create returned `provider_transient` and the attempt is `UNKNOWN`. A Mercado Pago search by external reference returns no order, so nothing was charged. Reconciliation keeps polling (about every 30 seconds via QStash), and the order holds one unit of stock until expiry or admin resolution.
+- Neon transfer reading at 2026-12-03T12:03:19Z: 106.65 kB network transfer, 0.08 CU-hrs, 34.39 MB storage.
+
 ## Final Implementation Outcome
 
-Pending. Query and caching changes are implemented on a branch; nothing from them is deployed.
+Cut over to `EntrenAR-prod` with bounded catalog queries and a 300-second public read cache. Monitoring of transfer and scheduled recovery remains open.
