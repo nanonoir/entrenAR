@@ -1,6 +1,9 @@
 import { unstable_rethrow } from "next/navigation";
 import { catalogApiConfig } from "@/lib/api/config";
 import { AdminApiClient, AdminApiError } from "@/lib/api/admin/client";
+import { readPublicCatalogJson } from "@/lib/api/catalog/public-catalog-read-cache";
+
+type FetchImplementation = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
 export type CatalogApiErrorPayload = {
   code?: string;
@@ -26,9 +29,11 @@ export interface CatalogApiClient {
 
 export class FetchCatalogApiClient implements CatalogApiClient {
   private readonly adminClient: AdminApiClient;
+  private readonly fetchImplementation: FetchImplementation | null;
 
-  constructor(fetchImplementation: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response> = fetch) {
-    this.adminClient = new AdminApiClient(fetchImplementation, catalogApiConfig.baseUrl);
+  constructor(fetchImplementation?: FetchImplementation) {
+    this.fetchImplementation = fetchImplementation ?? null;
+    this.adminClient = new AdminApiClient(fetchImplementation ?? fetch, catalogApiConfig.baseUrl);
   }
 
   async get<T>(path: string, options: { admin?: boolean } = {}): Promise<T> {
@@ -41,13 +46,21 @@ export class FetchCatalogApiClient implements CatalogApiClient {
       }
     }
     const headers = new Headers({ Accept: "application/json" });
+    return readPublicCatalogJson<T>({
+      headers,
+      load: () => this.loadPublic<T>(path, headers),
+      path,
+    });
+  }
 
+  private async loadPublic<T>(path: string, headers: Headers): Promise<T> {
+    const fetchImplementation = this.fetchImplementation ?? fetch;
     let response: Response;
 
     try {
-      response = await fetch(`${catalogApiConfig.baseUrl}${path}`, {
-        headers,
+      response = await fetchImplementation(`${catalogApiConfig.baseUrl}${path}`, {
         cache: "no-store",
+        headers,
       });
     } catch (error) {
       // Uncached fetch can signal request-time rendering rather than a network failure.

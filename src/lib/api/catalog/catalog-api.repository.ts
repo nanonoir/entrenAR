@@ -180,6 +180,24 @@ export class CatalogApiRepository implements CatalogRepository {
     }
   }
 
+  async getPublicRelatedProducts(slug: string): Promise<CatalogReadResult<ProductDetail[]>> {
+    try {
+      const products = await this.client.get<PublicCatalogProductDto[]>(`/products/${encodeURIComponent(slug)}/related`);
+      const data = products.map(mapPublicProduct);
+      return { data, status: data.length > 0 ? "success" : "empty" };
+    } catch (error) {
+      // A failure (including 404) is reported, never shown as "no related products".
+      unstable_rethrow(error);
+      return {
+        error: {
+          code: error instanceof CatalogApiError ? error.code : "CATALOG_ADAPTER_ERROR",
+          message: error instanceof Error ? error.message : "The related products could not be mapped.",
+        },
+        status: "error",
+      };
+    }
+  }
+
   async getPublicProducts(): Promise<CatalogReadResult<ProductDetail[]>> {
     return this.read(async () => {
       const products = await this.allPages<PublicCatalogProductDto>((page) => `/products?page=${page}&limit=100&sort=featured`);

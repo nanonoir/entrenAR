@@ -5,6 +5,8 @@ import { type FormEvent, useEffect, useState } from "react";
 import { Drawer } from "@/components/ui/Drawer";
 import { focusFirstInvalidField, getAccountErrorMessage } from "@/components/shop/account/AccountState";
 import { AccountDrawerContent } from "@/components/shop/account/drawer/AccountDrawerContent";
+import { EmptyState } from "@/components/ui/EmptyState";
+import { ACCOUNT_UNAVAILABLE_MESSAGE, isStorefrontReadOnly } from "@/lib/storefront-mode";
 import { isValidEmail, isValidPassword } from "@/lib/account-validation";
 import { useAuthStore } from "@/stores/auth-store";
 import { useUIStore } from "@/stores/ui-store";
@@ -16,6 +18,24 @@ function AccountDrawerLogo() {
 }
 
 export function AccountDrawer() {
+  if (!isStorefrontReadOnly()) return <LiveAccountDrawer />;
+  return <UnavailableAccountDrawer />;
+}
+
+function UnavailableAccountDrawer() {
+  const isOpen = useUIStore((state) => state.isAccountDrawerOpen);
+  const close = useUIStore((state) => state.closeAccountDrawer);
+
+  return (
+    <Drawer className="md:max-w-[430px]" onClose={close} open={isOpen} title="Cuenta">
+      <div className="p-4">
+        <EmptyState description="Podés seguir explorando el catálogo." title={ACCOUNT_UNAVAILABLE_MESSAGE} />
+      </div>
+    </Drawer>
+  );
+}
+
+function LiveAccountDrawer() {
   const isOpen = useUIStore((state) => state.isAccountDrawerOpen);
   const close = useUIStore((state) => state.closeAccountDrawer);
   const openMobileMenu = useUIStore((state) => state.openMobileMenu);

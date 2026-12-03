@@ -1,5 +1,6 @@
 import { writeFileSync } from "node:fs";
 
+import { sanitizeDescription } from "../description-sanitizer";
 import { exportCatalogBundle, type CatalogBundle } from "./catalog-migration";
 
 /** Minimal surface of a `pg` client, so tests can inject a mock or an ephemeral database. */
@@ -22,38 +23,11 @@ const VARIANTS_SQL = `SELECT "id", "productId", "sku", "name", "attributes", "st
   FROM "ProductVariant" ORDER BY "productId", "id"`;
 const LINKS_SQL = `SELECT "productId", "categoryId" FROM "ProductCategory" ORDER BY "productId", "categoryId"`;
 
-const REMOVED_WITH_CONTENT =
-  "script|style|iframe|frame|frameset|object|embed|applet|noscript|template|svg|math|form|textarea|select|button|video|audio|canvas|head|title";
-const REMOVED_WITH_CONTENT_RE = new RegExp(`<(${REMOVED_WITH_CONTENT})\\b[^>]*>[\\s\\S]*?<\\/\\1\\s*>`, "gi");
-const UNCLOSED_REMOVED_RE = new RegExp(`<(?:${REMOVED_WITH_CONTENT})\\b[\\s\\S]*$`, "i");
-const SAFE_TAGS = new Set([
-  "p", "br", "ul", "ol", "li", "strong", "b", "em", "i", "u", "h1", "h2", "h3", "h4", "h5", "h6",
-  "blockquote", "span", "div", "table", "thead", "tbody", "tr", "th", "td", "sub", "sup", "small",
-]);
-
-/**
- * Keeps basic formatting tags only, with every attribute dropped. Active elements, embedded
- * resources (img, link, source, ...), comments, event handlers and URLs cannot survive.
- */
-export function sanitizeDescription(value: string): string {
-  let current = value;
-  for (let pass = 0; pass < 10; pass++) {
-    const next = current
-      .replace(/<!--[\s\S]*?(?:-->|$)/g, "")
-      .replace(/<[!?][^>]*>?/g, "")
-      .replace(REMOVED_WITH_CONTENT_RE, "")
-      .replace(UNCLOSED_REMOVED_RE, "")
-      .replace(/<(\/?)([a-z][a-z0-9-]*)\b[^>]*>/gi, (_m, slash: string, name: string) =>
-        SAFE_TAGS.has(name.toLowerCase()) ? `<${slash}${name.toLowerCase()}>` : "");
-    if (next === current) break;
-    current = next;
-  }
-  // Anything still starting a tag is neutralised as text.
-  return current.replace(/<(?!\/?(?:[a-z][a-z0-9]*)>)/gi, "&lt;");
-}
+export { sanitizeDescription };
 
 function cleanText(value: unknown): unknown {
-  return typeof value === "string" ? sanitizeDescription(value) : value;
+  // Plain-text fields pass through untouched so `&` is not turned into an entity.
+  return typeof value === "string" && value.includes("<") ? sanitizeDescription(value) : value;
 }
 
 function withDescriptions<T extends Record<string, unknown>>(row: T, keys: string[]): T {

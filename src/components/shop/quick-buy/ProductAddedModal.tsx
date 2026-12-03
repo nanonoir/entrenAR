@@ -9,6 +9,7 @@ import { OfferProductCard } from "@/components/shop/quick-buy/OfferProductCard";
 import { HorizontalProductScroller } from "@/components/shop/products/HorizontalProductScroller";
 import { ProductVisual } from "@/components/shop/products/ProductVisual";
 import { useCartOffers } from "@/hooks/useCartOffers";
+import { QUICK_BUY_OFFERS_UNAVAILABLE_MESSAGE } from "@/lib/quick-buy-products";
 import { formatCurrency } from "@/lib/pricing";
 import { checkoutRoutes } from "@/lib/routes";
 import { useCartStore } from "@/stores/cart-store";
@@ -33,6 +34,7 @@ export function ProductAddedModal({ open, item, onClose }: ProductAddedModalProp
     handleDecrementOffer,
     handleIncrementOffer,
     offers,
+    offersUnavailable,
     setConfiguringOffer,
   } = useCartOffers({
     addItem,
@@ -87,6 +89,9 @@ export function ProductAddedModal({ open, item, onClose }: ProductAddedModalProp
           <h3 className="hidden font-subtitle text-lg font-bold uppercase text-text sm:block sm:text-xl">
             Ofertas que te pueden interesar:
           </h3>
+          {offersUnavailable ? (
+            <p className="mt-3 text-sm text-text-muted" role="status">{QUICK_BUY_OFFERS_UNAVAILABLE_MESSAGE}</p>
+          ) : null}
           <HorizontalProductScroller
             ariaLabel="Ofertas que te pueden interesar"
             className="mt-3"

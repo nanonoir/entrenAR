@@ -1,6 +1,8 @@
 import { AccountDashboard } from "@/components/shop/account/AccountDashboard";
+import { Container } from "@/components/ui/Container";
+import { EmptyState } from "@/components/ui/EmptyState";
 import { getAccountRepository } from "@/lib/api/account/account.repository";
-import { getCatalogRepository } from "@/lib/api/catalog/catalog.repository";
+import { ACCOUNT_UNAVAILABLE_MESSAGE, isStorefrontReadOnly } from "@/lib/storefront-mode";
 import type { AccountOrder } from "@/types/account";
 
 async function loadInitialAccountOrders(): Promise<AccountOrder[]> {
@@ -13,13 +15,15 @@ async function loadInitialAccountOrders(): Promise<AccountOrder[]> {
 }
 
 export default async function AccountPage() {
-  const [orders, productsResult] = await Promise.all([
-    loadInitialAccountOrders(),
-    getCatalogRepository().getPublicProducts(),
-  ]);
-  const products = productsResult.status === "success" || productsResult.status === "empty"
-    ? productsResult.data
-    : [];
+  if (isStorefrontReadOnly()) {
+    return (
+      <Container className="py-12" size="wide">
+        <EmptyState description="Podés seguir explorando el catálogo." title={ACCOUNT_UNAVAILABLE_MESSAGE} />
+      </Container>
+    );
+  }
 
-  return <AccountDashboard orders={orders} products={products} />;
+  const orders = await loadInitialAccountOrders();
+
+  return <AccountDashboard orders={orders} />;
 }

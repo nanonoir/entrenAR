@@ -13,6 +13,7 @@ import { OfferProductSubModal } from "@/components/shop/quick-buy/OfferProductSu
 import { CheckoutSummary } from "@/components/checkout/CheckoutSummary";
 import { useCartOffers } from "@/hooks/useCartOffers";
 import { useCartTotals } from "@/hooks/useCartTotals";
+import { QUICK_BUY_OFFERS_UNAVAILABLE_MESSAGE } from "@/lib/quick-buy-products";
 import { useCartStore } from "@/stores/cart-store";
 
 export function CartReview() {
@@ -31,6 +32,7 @@ export function CartReview() {
     handleDecrementOffer,
     handleIncrementOffer,
     offers,
+    offersUnavailable,
     setConfiguringOffer,
   } = useCartOffers({
     addItem,
@@ -82,9 +84,12 @@ export function CartReview() {
               Seguir comprando
             </Link>
 
-            {offers.length > 0 ? (
+            {offers.length > 0 || offersUnavailable ? (
               <section className="mt-8">
                 <h2 className="font-subtitle text-xl font-bold text-text">Completa tu compra con...</h2>
+                {offersUnavailable ? (
+                  <p className="mt-4 text-sm text-text-muted" role="status">{QUICK_BUY_OFFERS_UNAVAILABLE_MESSAGE}</p>
+                ) : null}
                 <CartSuggestedProducts
                   ariaLabel="Productos sugeridos para completar tu compra"
                   contentClassName="mt-4"

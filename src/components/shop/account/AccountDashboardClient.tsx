@@ -22,15 +22,14 @@ import { useAuthStore } from "@/stores/auth-store";
 import { useUIStore } from "@/stores/ui-store";
 import { useWishlistStore } from "@/stores/wishlist-store";
 import { isAccountSection } from "@/lib/account-sections";
-import type { AccountOrder, AccountSection } from "@/types/account";
-import type { WishlistProduct } from "@/types/account";
+import type { AccountOrder } from "@/types/account";
+import type { AccountSection } from "@/types/account";
 
 type AccountDashboardClientProps = {
   orders: AccountOrder[];
-  products: WishlistProduct[];
 };
 
-export function AccountDashboardClient({ orders, products }: AccountDashboardClientProps) {
+export function AccountDashboardClient({ orders }: AccountDashboardClientProps) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const openAccountDrawer = useUIStore((state) => state.openAccountDrawer);
@@ -42,7 +41,6 @@ export function AccountDashboardClient({ orders, products }: AccountDashboardCli
   const bootstrapProfile = useAccountProfileStore((state) => state.bootstrap);
   const profilesByEmail = useAccountProfileStore((state) => state.profilesByEmail);
   const addressesByEmail = useAccountProfileStore((state) => state.addressesByEmail);
-  const wishlistProductIds = useWishlistStore((state) => state.productIds);
   const bootstrapWishlist = useWishlistStore((state) => state.bootstrap);
   const [bootstrapAttempt, setBootstrapAttempt] = useState(0);
   const [hydrated, setHydrated] = useState(false);
@@ -162,7 +160,6 @@ export function AccountDashboardClient({ orders, products }: AccountDashboardCli
 
   const profile = user ? profilesByEmail[user.email] : null;
   const addresses = user ? addressesByEmail[user.email] ?? [] : [];
-  const wishlistProducts = products.filter((product) => wishlistProductIds.includes(product.id));
   const displayName = profile?.firstName || user?.name || "Cliente";
 
   function selectSection(section: AccountSection) {
@@ -256,7 +253,6 @@ export function AccountDashboardClient({ orders, products }: AccountDashboardCli
         orders={accountOrders}
         ordersError={ordersError}
         ordersStatus={ordersStatus}
-        products={wishlistProducts}
         profile={profile}
         userEmail={user.email}
       />

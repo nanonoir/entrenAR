@@ -72,13 +72,13 @@ describe("catalog extraction", () => {
 
   it.each([
     ["<script>alert(1)</script>x", "x"],
-    ["<scr<script>x</script>ipt>alert(1)</script>ok", ""],
+    ["<scr<script>x</script>ipt>alert(1)</script>ok", "xipt&gt;alert(1)ok"],
     ['<a href="javascript:x" onclick="y">link</a>', "link"],
     ['<img src=x onerror=alert(1)>t', "t"],
     ["<!-- c --><p>a</p>", "<p>a</p>"],
     ["<iframe src=//e></iframe>z", "z"],
     ['<p style="background:url(x)">k</p>', "<p>k</p>"],
-    ["a <script src=x", "a "],
+    ["a <script src=x", "a"],
   ])("sanitizes %s", (input, expected) => {
     expect(sanitizeDescription(input)).toBe(expected);
   });

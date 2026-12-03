@@ -1,5 +1,7 @@
 import { DATA_SOURCE, getCatalogDataSource, type DataSource } from "@/lib/api/config";
 import { CatalogApiRepository } from "@/lib/api/catalog/catalog-api.repository";
+import { SnapshotCatalogApiClient } from "@/lib/api/catalog/snapshot-catalog.client";
+import { isStorefrontReadOnly } from "@/lib/storefront-mode";
 import { MockCatalogRepository } from "@/lib/api/catalog/mock-catalog.repository";
 import type { AdminProduct, AdminProductCategory } from "@/lib/data/admin/sales-flow/mock-products";
 import type { CategoryNavItem } from "@/types/navigation";
@@ -83,6 +85,7 @@ export interface CatalogRepository {
   getInventoryHistory(productId: string): Promise<CatalogReadResult<CatalogInventoryHistoryEntry[]>>;
   getPublicCategories(): Promise<CatalogReadResult<CategoryNavItem[]>>;
   getPublicProductBySlug(slug: string): Promise<CatalogReadResult<ProductDetail | null>>;
+  getPublicRelatedProducts(slug: string): Promise<CatalogReadResult<ProductDetail[]>>;
   getPublicProducts(): Promise<CatalogReadResult<ProductDetail[]>>;
   getPublicListing(query: CatalogListingQuery): Promise<CatalogReadResult<CatalogListingPage>>;
   getPublicBrands(): Promise<CatalogReadResult<CatalogListingFacet[]>>;
@@ -90,8 +93,10 @@ export interface CatalogRepository {
 
 const mockCatalogRepository = new MockCatalogRepository();
 const apiCatalogRepository = new CatalogApiRepository();
+const snapshotCatalogRepository = new CatalogApiRepository(new SnapshotCatalogApiClient());
 
 export function getCatalogRepository(source = getCatalogDataSource()): CatalogRepository {
+  if (isStorefrontReadOnly()) return snapshotCatalogRepository;
   return source === DATA_SOURCE.API ? apiCatalogRepository : mockCatalogRepository;
 }
 

@@ -1,4 +1,5 @@
 import { load } from "cheerio";
+import { sanitizeDescription } from "../catalog/description-sanitizer";
 import { decodeSourceProduct, SystemicSourceSchemaError, type SourceProduct } from "./source-data/tiendanube-product";
 
 export interface HttpResponse { status: number; headers: Headers; text(): Promise<string>; arrayBuffer(): Promise<ArrayBuffer> }
@@ -87,7 +88,8 @@ export function parseProductHtml(url: string, html: string): ExtractedProduct {
     };
   });
   const name = document("h1.js-product-name").first().text().trim() || document("h1").first().text().trim();
-  const descriptionHtml = document('[data-store^="product-description"] .user-content').first().html() ?? "";
+  const rawDescription = document('[data-store^="product-description"] .user-content').first().html() ?? "";
+  const descriptionHtml = sanitizeDescription(rawDescription);
   const brand = sdkProduct.brand;
   const sourceProduct = decodeSourceProduct({ sourceUrl: url, sourceId: String(productId ?? ""), name, ...(brand ? { brand } : {}), descriptionHtml, categories: [], gallery, variants }, url);
   return {
