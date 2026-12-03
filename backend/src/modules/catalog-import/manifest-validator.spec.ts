@@ -1,4 +1,5 @@
-import { CatalogManifestValidationError, normalizeCatalogImportManifest, sanitizeHtml } from "./manifest-validator";
+import { CatalogManifestValidationError, normalizeCatalogImportManifest } from "./manifest-validator";
+import { sanitizeDescription } from "../catalog/description-sanitizer";
 
 const validManifest = {
   products: [{
@@ -28,7 +29,7 @@ describe("catalog import manifest validator", () => {
       }],
     });
 
-    expect(plan.products[0]!.descriptionHtml).toBe("<p>Safe</p>alert(1)<strong>content</strong>");
+    expect(plan.products[0]!.descriptionHtml).toBe("<p>Safe</p><strong>content</strong>");
     expect(plan.products[0]!.publicSlug).toBe("whey-pro");
     expect(plan.products[0]!.variants).toHaveLength(1);
   });
@@ -47,8 +48,8 @@ describe("catalog import manifest validator", () => {
   });
 
   it("allows only safe tags and protocol URLs", () => {
-    expect(sanitizeHtml('<p>x</p><img src="x"><a href="https://example.com">go</a><a href="javascript:bad">bad</a>'))
-      .toBe('<p>x</p><a href="https://example.com">go</a><a>bad</a>');
+    expect(sanitizeDescription('<p>x</p><img src="x"><a href="https://example.com">go</a><a href="javascript:bad">bad</a>'))
+      .toBe('<p>x</p><a href="https://example.com">go</a>bad');
   });
 
   it("requires declared property values and same-product primary images", () => {
