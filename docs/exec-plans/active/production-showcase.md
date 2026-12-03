@@ -54,7 +54,7 @@ Deliver production hardening, sanitized catalog migration, infrastructure, CI/CD
 - [x] Verify a deployed Sandbox rejection and same-order retry (`EN-20261203-FD568B9D`): the first attempt was rejected; the second was approved; the order and payment reached `CONFIRMED` / `PAID` for ARS 21,999. PostgreSQL recorded a processed signed notification for the first attempt and QStash-backed work publications. This does not replace the interrupted-publication and expiry acceptance checks.
 - [x] Verify detached Sandbox expiry (`EN-20261203-34A0132D`): with the shopper tab closed, QStash-backed work completed 2,494 ms after its persisted deadline, cancelled the order and produced one exact compensation for its one deduction.
 - [x] Verify the deployed authenticated cron endpoint: the first invocation completed the showcase reset and recovery; the second skipped the duplicate reset for the same UTC day. The automatic Vercel invocation still needs evidence.
-- [x] Smoke-test the mobile storefront at 390 px: home, product, cart and the first checkout step loaded. This does not cover a full mobile Sandbox payment.
+- [x] Smoke-test the mobile storefront and complete a Sandbox payment at 390 × 844 px (`EN-20261203-AA730B44`): tokenization and payment returned 201, the order endpoint returned 200, and the shopper saw an approved payment for ARS 43,998. The associated QStash message reached the consumer with HTTP 200 on the first attempt.
 - [x] Observe Neon staging compute `Idle` at 0.25 CU after the last payment test, with no browser left open. The QStash US Free account allows 1,000 messages per day; its logs showed five staging messages delivered with no retries, each capped at two retries. This establishes headroom for the observed test traffic, not sustained public traffic.
 - [ ] Exercise post-commit publication interruption and recovery in isolation without modifying existing shopper rows, and record provider quota headroom. Verify production webhook credentials and routing independently of staging.
 - [x] Confirm Neon `production` is a distinct PostgreSQL 16 branch with zero `public` tables using a read-only query. Prepare fresh catalog run `run-20261203042356691-237d24f2` from the frozen source, with identical manifest/file digests and no staging approvals or import receipt. Read-only R2 reconciliation verified all 4,254 objects.
@@ -65,6 +65,14 @@ Deliver production hardening, sanitized catalog migration, infrastructure, CI/CD
 - [ ] Provision, migrate, reconcile, verify, and promote.
 
 ## Validation
+
+### Interrupted-publication staging exercise
+
+Use a disposable, free-tier-only deployment and database containing synthetic fixtures. Put any fault harness on an isolated worktree; never add an operator-triggered fault route or flag to a release candidate. For one known synthetic order, allow QStash admission, reject only the first post-commit expiry publication, and let the unmodified recovery path run. Capture the committed expiry generation before publication, the recovery of that same generation, the authenticated delivery outcome and exactly one linked stock compensation. Clean up only the resources created for this exercise. Stop if the project or database cannot be unambiguously isolated, or if the provider requires paid capacity.
+
+### Backend CI gate
+
+Resolve the five failing backend suites from GitHub Actions run `47035817538` before promotion. Keep command imports independent of runtime configuration until bootstrapping, supply the admin customers test module's guard dependencies locally, and reconcile the cutover snapshot's model coverage with the scheduler and showcase reset additions. Keep real deployment credentials out of CI. Validate the affected suites and confirm a green CI run for the candidate.
 
 Run focused tests on the feature branch and repository pre-PR checks targeting `main`. In isolated infrastructure verify schema constraints, catalog reconciliation, backup restore, private-owner and demo access, Sandbox checkout on desktop/mobile, webhook processing, expiry and compensation, reset concurrency, and observed Neon idle compute. Record results and rollback evidence before promotion.
 
