@@ -39,7 +39,7 @@ Retain Vercel, R2 and QStash. Keep checkout Sandbox-only and preserve backend au
 - [x] Prepare an independent homepage mitigation (`d5eaba8`): one 12-item best-selling listing request and a scoped unavailable state that omits quick buy when the request fails. Lint, TypeScript and the focused rendered outage regression passed. The existing backend still materializes the full catalog for this one request; do not conflate reduced request count with a bounded database query.
 - [x] Verify the Vercel candidate `dpl_W478qnmB5BbUgksEQVs7FxiLWzuT` before aliasing it. After promotion, both `entrenar.shop` and `www.entrenar.shop` returned HTTP 200, retaining the homepage and showing the featured-products unavailable message. API readiness still returned 503; the approved read-only browse fallback and live recovery remain separate.
 - [x] Promote the approved read-only catalog fallback from `521bbaf` (`dpl_59Nb2f1szZPrhJkcXDqrUUY59V95`). Candidate and public checks passed: homepage links to the fallback, listing pages show 24 products, detail and empty search render, a sampled approved R2 image returns 200, and fallback product pages have no stock, variants or purchase controls. Node 22 harness and production build passed. Live API readiness is still 503.
-- [ ] Implement bounded public queries and caching.
+- [x] Implement bounded public queries and caching on `fix/catalog-query-egress` (not deployed). Results below.
 - [ ] Validate and cut over to the isolated production database; monitor transfer and verify scheduled recovery.
 
 ## Validation
@@ -48,6 +48,28 @@ Retain Vercel, R2 and QStash. Keep checkout Sandbox-only and preserve backend au
 - With the same fixture and bounded request sequence, measure database-to-API transfer and query counts before/after for home, listing, detail, cart offers and account. Require no full-catalog materialization on these request paths and no database reads on a warm public cache hit. Report actual reduction and projected transfer with headroom before cutover.
 - Simulate dependency unavailability outside production: browse remains usable or shows a scoped message; login and checkout never use static data as live authority. Test Sandbox payment, signature handling, stock validation, and automatic recovery/reset after restoring the live database.
 
+## Query egress results (step 2 + 3)
+
+Harness: `tests/egress/measure-db-egress.ts` from `chore/egress-measurement`, same synthetic catalog (686 products), disposable PostgreSQL 16, PostgreSQL protocol bytes without TLS. Before = `26e173d`, 2026-12-03.
+
+| Flow | Before DB→API | After, uncached | After, repeat visit |
+| --- | ---: | ---: | ---: |
+| Home | 3,502,574 | 62,783 | 0 |
+| Home as deployed (`a0524b6`, 7-page fan-out) | 24,522,288 | replaced by Home | |
+| Category listing | 3,507,892 | 101,535 | 96,217 |
+| Brand directory | 3,502,574 | 8,725 | 0 |
+| Product detail + related | 24,531,488 | 181,443 | 181,443 |
+| Cart offers | 24,518,018 | 114,993 | 0 |
+| Quick-buy product | 13,470 | 13,470 | 13,470 |
+| Mi cuenta (4 favorites) | 24,589,669 | 124,634 | 124,634 |
+
+No storefront flow reads the full catalog. The harness still has a reference row that calls the all-pages adapter directly (about 3.0 MB); no storefront caller uses it, and a frontend harness enforces that.
+
+Projection (assumed traffic, not measured): one uncached visit through home, a listing, a product and cart offers is about 461 KB, so 5 GB covers about 10,800 such visits per month; 100 per day is about 1.4 GB. Search, filtered listings and product pages are not cached, so crawler traffic is the main remaining risk: about 50,000 uncached listing views would use the whole allowance. Check the Neon transfer trend after cutover.
+
+Caching: successful anonymous reads of categories, brands and a finite set of listing keys live for 60 seconds per Next.js server instance. Failures and expired entries are never replayed. Checkout, account and admin reads stay uncached.
+
+Semantics: facets, price bounds, totals, ordering and items are compared with the previous in-memory implementation on PostgreSQL (`public-catalog-read.parity.spec.ts`, set `PUBLIC_CATALOG_READ_TEST_DATABASE_URL` to a disposable loopback database). Search casing now follows PostgreSQL ICU. Related products come from best-selling category, then brand, listings.
 ## Final Implementation Outcome
 
-Pending. Diagnosis and planning only; no production changes made.
+Pending. Query and caching changes are implemented on a branch; nothing from them is deployed.
