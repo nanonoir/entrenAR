@@ -98,3 +98,4 @@ Deployed commit `f9812ca` from `fix/catalog-query-egress`. No pending migrations
 ## Final Implementation Outcome
 
 Cut over to `EntrenAR-prod` with bounded catalog queries and a 300-second public read cache. Monitoring of transfer and scheduled recovery remains open.
+- 2026-12-03T14:41Z: Resolved stuck order EN-20261203-1785C4B0 via owner `POST /admin/sales/:id/payment/resolve-unknown` (provider re-check found no order): attempt 1 CANCELLED, order CANCELLED, unresolvedReconciliation=false; stock-ledger entry and post-resolution log cadence still pending verification (admin login rate-limited).
