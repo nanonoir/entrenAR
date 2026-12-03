@@ -1,3 +1,4 @@
+import { getMaxPurchaseQuantity } from "@/lib/cart-quantity";
 import type { CartPreviewItem } from "@/types/cart";
 import { getVariantDisplayLabel } from "@/lib/variant-selection";
 import type { ProductDetail, ProductImage, ProductVariant } from "@/types/product";
@@ -36,7 +37,7 @@ export function toCartPreviewItem({
     name: product.name,
     brand: product.brand,
     variantLabel: getVariantDisplayLabel({ variantOptions: product.variantOptions, variants: product.variants ?? [variant] }, variant),
-    quantity: Math.min(quantity, variant.stock),
+    quantity: Math.min(quantity, getMaxPurchaseQuantity(variant.stock)),
     price: variant.price,
     compareAtPrice: variant.compareAtPrice,
     stock: variant.stock,

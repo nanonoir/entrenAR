@@ -7,6 +7,7 @@ const PROJECT_ROOT = resolve(process.cwd());
 const TSX_CLI = resolve(PROJECT_ROOT, "node_modules/tsx/dist/cli.mjs");
 
 const DATA_SOURCE_ENVIRONMENT_KEYS = [
+  "NEXT_PUBLIC_CATALOG_SOURCE",
   "NEXT_PUBLIC_DATA_SOURCE",
   "NEXT_PUBLIC_COMMERCE_DATA_SOURCE",
   "NEXT_PUBLIC_CHECKOUT_DATA_SOURCE",
@@ -21,6 +22,8 @@ const HARNESS_PATHS = [
   "tests/harnesses/product-discovery.harness.ts",
   "tests/harnesses/product-card.harness.tsx",
   "tests/harnesses/home-catalog-outage.harness.tsx",
+  "tests/harnesses/catalog-caller-bounds.harness.tsx",
+  "tests/harnesses/public-catalog-read-cache.harness.ts",
   "tests/harnesses/catalog-fallback.harness.tsx",
   "tests/harnesses/storefront-snapshot.harness.ts",
   "tests/harnesses/admin-mock-boundary.harness.ts",

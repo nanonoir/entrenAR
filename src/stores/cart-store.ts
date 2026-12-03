@@ -9,8 +9,9 @@ import {
   type CartStoreSetter,
 } from "@/stores/cart-checkout.actions";
 import type { CheckoutCompletion, CheckoutQuote } from "@/lib/api/checkout/checkout.repository";
-import { isStorefrontReadOnly } from "@/lib/storefront-mode";
+import { getMaxPurchaseQuantity } from "@/lib/cart-quantity";
 import { clearCheckoutDraft } from "@/lib/checkout-draft";
+import { isStorefrontReadOnly } from "@/lib/storefront-mode";
 import {
   CHECKOUT_ASYNC_STATUS,
   type CheckoutCompletionOptions,
@@ -62,11 +63,14 @@ export const useCartStore = create<CartState>()(
             sameCartItem(cartItem, item.productId, item.variantId),
           );
 
-          if (!existing) return [...state.items, item];
+          if (!existing) return [...state.items, {
+            ...item,
+            quantity: Math.min(getMaxPurchaseQuantity(item.stock), item.quantity),
+          }];
 
           return state.items.map((cartItem) =>
             sameCartItem(cartItem, item.productId, item.variantId)
-              ? { ...cartItem, quantity: Math.min(cartItem.stock, cartItem.quantity + item.quantity) }
+              ? { ...cartItem, quantity: Math.min(getMaxPurchaseQuantity(cartItem.stock), cartItem.quantity + item.quantity) }
               : cartItem,
           );
         }),
@@ -98,7 +102,7 @@ export const useCartStore = create<CartState>()(
         updateCartItems(set, (state) =>
           state.items.map((item) =>
             sameCartItem(item, productId, variantId)
-              ? { ...item, quantity: Math.max(1, Math.min(item.stock, quantity)) }
+              ? { ...item, quantity: Math.max(1, Math.min(getMaxPurchaseQuantity(item.stock), quantity)) }
               : item,
           ),
         ),

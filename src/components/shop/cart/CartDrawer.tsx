@@ -11,6 +11,7 @@ import { CartSuggestedProducts } from "@/components/shop/cart/shared/CartSuggest
 import { OfferProductSubModal } from "@/components/shop/quick-buy/OfferProductSubModal";
 import { useCartOffers } from "@/hooks/useCartOffers";
 import { useCartTotals } from "@/hooks/useCartTotals";
+import { QUICK_BUY_OFFERS_UNAVAILABLE_MESSAGE } from "@/lib/quick-buy-products";
 import { formatCurrency } from "@/lib/pricing";
 import { checkoutRoutes } from "@/lib/routes";
 import { isStorefrontReadOnly, PURCHASES_DISABLED_MESSAGE } from "@/lib/storefront-mode";
@@ -18,6 +19,7 @@ import { useCartStore } from "@/stores/cart-store";
 import { useUIStore } from "@/stores/ui-store";
 
 export function CartDrawer() {
+  const readOnly = isStorefrontReadOnly();
   const isOpen = useUIStore((state) => state.isCartOpen);
   const close = useUIStore((state) => state.closeCart);
   const [skipExitAnimation, setSkipExitAnimation] = useState(false);
@@ -35,10 +37,11 @@ export function CartDrawer() {
     handleDecrementOffer,
     handleIncrementOffer,
     offers,
+    offersUnavailable,
     setConfiguringOffer,
   } = useCartOffers({
     addItem,
-    enabled: isOpen,
+    enabled: isOpen && !readOnly,
     excludedProductIds: excludedOfferProductIds,
     items,
     removeItem,
@@ -74,7 +77,9 @@ export function CartDrawer() {
             freeShippingRemaining={freeShippingRemaining}
           />
         </div>
-        {items.length === 0 ? (
+        {readOnly ? (
+          <p className="p-4 text-center text-sm font-semibold text-text-muted">{PURCHASES_DISABLED_MESSAGE}</p>
+        ) : items.length === 0 ? (
           <div className="p-4">
             <EmptyState
               description="Todavía no agregaste productos. Empezá por una categoría y armá tu stack."
@@ -97,9 +102,12 @@ export function CartDrawer() {
               </div>
             </div>
             <div className="shrink-0 border-t border-border p-4">
-              {offers.length > 0 ? (
+              {offers.length > 0 || offersUnavailable ? (
                 <section className="mb-4 hidden sm:block">
                   <h3 className="mb-3 font-subtitle text-sm font-bold uppercase text-text">Productos sugeridos</h3>
+                  {offersUnavailable ? (
+                    <p className="mb-3 text-sm text-text-muted" role="status">{QUICK_BUY_OFFERS_UNAVAILABLE_MESSAGE}</p>
+                  ) : null}
                   <CartSuggestedProducts
                     ariaLabel="Productos sugeridos para tu carrito"
                     contentClassName="-mx-4 px-4 lg:px-12"
@@ -122,13 +130,9 @@ export function CartDrawer() {
                 <span className="font-subtitle text-sm font-semibold uppercase">Total</span>
                 <PriceDisplay price={subtotal} />
               </div>
-              {isStorefrontReadOnly() ? (
-                <p className="mt-4 text-center text-sm font-semibold text-text-muted">{PURCHASES_DISABLED_MESSAGE}</p>
-              ) : (
-                <LinkButton className="mt-4 w-full" href={checkoutRoutes.cart} onClick={handleNavigationClick} size="lg">
-                  Iniciar Pago
-                </LinkButton>
-              )}
+              <LinkButton className="mt-4 w-full" href={checkoutRoutes.cart} onClick={handleNavigationClick} size="lg">
+                Iniciar Pago
+              </LinkButton>
             </div>
           </div>
         )}

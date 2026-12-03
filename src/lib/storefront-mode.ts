@@ -7,3 +7,4 @@ export function isStorefrontReadOnly(): boolean {
 }
 
 export const PURCHASES_DISABLED_MESSAGE = "Compras temporalmente deshabilitadas.";
+export const ACCOUNT_UNAVAILABLE_MESSAGE = "Mi cuenta no está disponible temporalmente.";

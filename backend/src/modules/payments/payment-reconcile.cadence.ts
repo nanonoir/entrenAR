@@ -5,6 +5,13 @@ const HOUR = 60 * MINUTE;
 export const RECONCILE_LEASE_SECONDS = 30;
 export const FINANCIAL_RECONCILE_INTERVAL_MS = 24 * HOUR;
 export const PAYMENT_SUBMISSION_STALLED_MS = MINUTE;
+/** Durable wakes of a provider-pending attempt keep the short cadence only this long, then wait at least the floor. */
+export const PROVIDER_PENDING_FAST_WINDOW_MS = 10 * MINUTE;
+export const PROVIDER_PENDING_MIN_DELAY_MS = 15 * MINUTE;
+/** How long past the retry window a failing provider re-read keeps being retried before an admin takes over. */
+export const EXPIRY_POSTPONED_GIVE_UP_MS = 24 * HOUR;
+/** Spacing of the daily cron re-read; under 24 h because the cron may fire up to an hour early. */
+export const UNRESOLVED_CRON_REREAD_MS = 20 * HOUR;
 
 /** Age thresholds (from the attempt submission, challenge creation, review start) used by cadence and attention. */
 export const PAYMENT_THRESHOLDS = {
@@ -31,6 +38,17 @@ export function pendingReconcileDelayMs({ attemptAgeMs, reviewAgeMs }: PendingCa
   if (attemptAgeMs < 5 * MINUTE) return 30 * SECOND;
   if (attemptAgeMs < PAYMENT_THRESHOLDS.challengeLifetimeMs) return 2 * MINUTE;
   return 5 * MINUTE;
+}
+
+/**
+ * Backoff of the durable (on-demand) wake-up after a read that could not resolve an attempt. Every wake queries the
+ * database, so each delay stays well above a serverless database's 5-minute idle suspension. Derived from the
+ * attempt age, which is already persisted, so no attempt counter is needed.
+ */
+export function unresolvedRetryDelayMs(attemptAgeMs: number): number {
+  if (attemptAgeMs < PAYMENT_THRESHOLDS.unknownAttentionMs) return 15 * MINUTE;
+  if (attemptAgeMs < 2 * HOUR) return HOUR;
+  return 6 * HOUR;
 }
 
 /** True once the retry deadline is reached: `retryUntil <= now`, with the database clock as `now`. */

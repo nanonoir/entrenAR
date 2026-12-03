@@ -49,6 +49,15 @@ export class MockCatalogRepository implements CatalogRepository {
     return product ? { data: product, status: "success" } : { data: null, status: "empty" };
   }
 
+  async getPublicRelatedProducts(slug: string): Promise<CatalogReadResult<ProductDetail[]>> {
+    const current = getProductBySlug(slug);
+    const data = current
+      ? getAllProductDetails().filter((product) => product.id !== current.id && product.stock > 0
+        && (product.categorySlug === current.categorySlug || product.brand === current.brand)).slice(0, 4)
+      : [];
+    return { data, status: data.length > 0 ? "success" : "empty" };
+  }
+
   async getPublicProducts(): Promise<CatalogReadResult<ProductDetail[]>> {
     const products = getAllProductDetails();
     return products.length > 0 ? { data: products, status: "success" } : { data: products, status: "empty" };

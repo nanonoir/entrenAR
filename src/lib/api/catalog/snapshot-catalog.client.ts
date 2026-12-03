@@ -8,6 +8,7 @@ import { CatalogApiError, type CatalogApiClient } from "@/lib/api/catalog/client
 
 type Category = { id: string; name: string; parentId?: string; slug: string };
 type Product = {
+  id: string;
   brand: string;
   isBestSeller: boolean;
   categories: Array<{ id: string; name: string; slug: string }>;
@@ -19,6 +20,7 @@ type Product = {
   slug: string;
   stock: number;
   tags: string[];
+  variants: Array<{ stock: number }>;
 };
 type Snapshot = { categories: Category[]; products: Product[] };
 type Facet = { count: number; label: string; slug: string };
@@ -33,11 +35,24 @@ export class SnapshotCatalogApiClient implements CatalogApiClient {
     if (url.pathname === "/categories") return structuredClone(snapshot.categories) as T;
     if (url.pathname === "/brands") return brandFacets(snapshot.products) as T;
     if (url.pathname === "/products") return structuredClone(listing(snapshot, url.searchParams)) as T;
-    const slug = url.pathname.startsWith("/products/") ? decodeURIComponent(url.pathname.slice("/products/".length)) : null;
+    const route = /^\/products\/([^/]+)(\/related)?$/.exec(url.pathname);
+    const slug = route ? decodeURIComponent(route[1]) : null;
     const product = slug === null ? undefined : snapshot.products.find((entry) => entry.slug === slug);
     if (!product) throw new CatalogApiError({ code: "NOT_FOUND", message: "The requested public product was not found.", status: 404 });
-    return structuredClone(product) as T;
+    return structuredClone(route?.[2] ? relatedProducts(snapshot.products, product) : product) as T;
   }
+}
+
+function relatedProducts(products: readonly Product[], current: Product): Product[] {
+  const categoryIds = new Set(current.categories.map(({ id }) => id));
+  const brandKey = (product: Product) => product.brand.trim().normalize("NFKC").toLowerCase();
+  const brand = brandKey(current);
+  return products.flatMap((product) => {
+    if (product.id === current.id || !product.variants.some((variant) => variant.stock > 0)) return [];
+    if (product.categories.some(({ id }) => categoryIds.has(id))) return [{ product, rank: 0 }];
+    return brand && brandKey(product) === brand ? [{ product, rank: 1 }] : [];
+  }).sort((left, right) => left.rank - right.rank || (left.product.id < right.product.id ? -1 : left.product.id > right.product.id ? 1 : 0))
+    .slice(0, 4).map(({ product }) => product);
 }
 
 function listing({ categories, products }: Snapshot, params: URLSearchParams) {

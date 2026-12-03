@@ -160,7 +160,11 @@ export const adminProductListQuerySchema = paginationSchema.extend({
   visibility: z.enum(catalogVisibilityValues).optional(),
 }).strict();
 
+/** Largest public page. Bigger valid requests are served at this size instead of failing. */
+export const PUBLIC_PRODUCT_PAGE_LIMIT = 48;
+
 export const publicProductListQuerySchema = paginationSchema.extend({
+  limit: paginationSchema.shape.limit.transform((limit) => Math.min(limit, PUBLIC_PRODUCT_PAGE_LIMIT)),
   brandSlug: optionalSlugSchema,
   brandSlugs: csvSlugSchema,
   categorySlug: optionalSlugSchema,

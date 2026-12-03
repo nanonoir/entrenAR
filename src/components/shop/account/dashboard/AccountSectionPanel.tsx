@@ -12,7 +12,6 @@ import type {
   AccountProfile,
   AccountSection,
 } from "@/types/account";
-import type { WishlistProduct } from "@/types/account";
 
 type AccountSectionPanelProps = {
   activeSection: AccountSection;
@@ -21,7 +20,6 @@ type AccountSectionPanelProps = {
   orders: AccountOrder[];
   ordersError: AccountOperationError | null;
   ordersStatus: AccountAsyncStatus;
-  products: WishlistProduct[];
   profile: AccountProfile | null;
   userEmail: string;
 };
@@ -33,7 +31,6 @@ export function AccountSectionPanel({
   orders,
   ordersError,
   ordersStatus,
-  products,
   profile,
   userEmail,
 }: AccountSectionPanelProps) {
@@ -54,7 +51,7 @@ export function AccountSectionPanel({
   }
 
   if (activeSection === "lista-de-deseados") {
-    return <WishlistSection products={products} userEmail={userEmail} />;
+    return <WishlistSection userEmail={userEmail} />;
   }
 
   return <AuthenticationSection email={profile?.email ?? userEmail} />;

@@ -47,6 +47,15 @@ async function run(): Promise<void> {
   store.getState().clearCart();
   assert(!hasCheckoutDraft(), "clearCart did not clear the session checkout draft, even with no wizard mounted.");
 
+  const infiniteItem = { ...wheyPreviewItem, stock: Number.MAX_SAFE_INTEGER };
+  store.getState().addItem({ ...infiniteItem, quantity: 100 });
+  assert(store.getState().items[0]?.quantity === 99, "The first infinite-stock cart addition must be capped at 99.");
+  store.getState().addItem({ ...infiniteItem, quantity: 1 });
+  assert(store.getState().items[0]?.quantity === 99, "Repeated additions must not exceed the infinite-stock cap.");
+  store.getState().updateQuantity(infiniteItem.productId, infiniteItem.variantId, 100);
+  assert(store.getState().items[0]?.quantity === 99, "Cart edits must not exceed the infinite-stock cap.");
+  store.getState().clearCart();
+
   const quote = await runQuoteAndCompletionScenario(wheyPreviewItem, repository);
   await runConflictAndRetryScenario(creatinePreviewItem);
   await runReconciliationScenario(wheyPreviewItem, creatinePreviewItem, quote);

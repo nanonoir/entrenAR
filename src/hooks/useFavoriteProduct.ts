@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { isStorefrontReadOnly } from "@/lib/storefront-mode";
 import { useAuthStore } from "@/stores/auth-store";
 import { useWishlistStore } from "@/stores/wishlist-store";
 
@@ -20,6 +21,11 @@ export function useFavoriteProduct(productId: string) {
   }, []);
 
   async function toggleFavorite() {
+    if (isStorefrontReadOnly()) {
+      setFavoriteAuthModalOpen(true);
+      return;
+    }
+
     if (!user) {
       setFavoriteAuthModalOpen(true);
       return;

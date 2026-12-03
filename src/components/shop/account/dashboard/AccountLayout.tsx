@@ -12,7 +12,6 @@ import type {
   AccountProfile,
   AccountSection,
 } from "@/types/account";
-import type { WishlistProduct } from "@/types/account";
 
 type AccountLayoutProps = {
   activeSection: AccountSection;
@@ -27,7 +26,6 @@ type AccountLayoutProps = {
   orders: AccountOrder[];
   ordersError: AccountOperationError | null;
   ordersStatus: AccountAsyncStatus;
-  products: WishlistProduct[];
   profile: AccountProfile | null;
   userEmail: string;
 };
@@ -45,7 +43,6 @@ export function AccountLayout({
   orders,
   ordersError,
   ordersStatus,
-  products,
   profile,
   userEmail,
 }: AccountLayoutProps) {
@@ -81,7 +78,6 @@ export function AccountLayout({
             orders={orders}
             ordersError={ordersError}
             ordersStatus={ordersStatus}
-            products={products}
             profile={profile}
             userEmail={userEmail}
           />

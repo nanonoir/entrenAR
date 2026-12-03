@@ -7,17 +7,23 @@ import { PaymentReconciliationService, type ReconcileOutcome } from "../payment-
 
 /** Per-domain cap for one daily pass; deliberately small so a serverless invocation stays short. */
 export const PAYMENT_CRON_FALLBACK_BATCH = 10;
-const CRON_INVOCATION_BUDGET_MS = 60_000;
-/** Admission deadline, not cancellation: leave 5s outside the work window. */
-export const PAYMENT_CRON_WORK_BUDGET_MS = CRON_INVOCATION_BUDGET_MS - 5_000;
-/** A cron claim is exclusive for the full invocation budget, not just the nominal inbox work margin. */
-export const CRON_INBOX_LEASE_SECONDS = Math.ceil(CRON_INVOCATION_BUDGET_MS / 1_000);
+/** Whole cron invocation, kept well under the 300 s Vercel function limit. */
+export const PAYMENT_CRON_TOTAL_BUDGET_MS = 240_000;
+/**
+ * The fallback's own admission window (not cancellation), counted from after reset and recovery so they cannot
+ * consume it. It covers one worst-case claim in every domain, so none starves another.
+ */
+export const PAYMENT_CRON_WORK_BUDGET_MS = 120_000;
+/** A cron inbox claim outlives its work margin. */
+export const CRON_INBOX_LEASE_SECONDS = 60;
 export const FALLBACK_CLAIM_MARGIN_MS = 2_000;
 const TRANSACTION_MARGIN_MS = MUTATION_GATE_TRANSACTION_TIMEOUT_MS + 2_000; // Includes Prisma's default maxWait.
 const FINISH_MARGIN_MS = 4_000; // Non-transactional lookups and final fenced write.
 export const FINANCIAL_WORK_MARGIN_MS = MERCADOPAGO_REQUEST_TIMEOUT_MS + TRANSACTION_MARGIN_MS + FINISH_MARGIN_MS;
 // Chargebacks can apply the observation and record a dispute in separate transactions.
 export const INBOX_WORK_MARGIN_MS = FINANCIAL_WORK_MARGIN_MS + TRANSACTION_MARGIN_MS;
+// An attempt without a provider order id needs a search before the read.
+export const PENDING_WORK_MARGIN_MS = FINANCIAL_WORK_MARGIN_MS + MERCADOPAGO_REQUEST_TIMEOUT_MS;
 
 export interface FallbackDomainResult {
   budgetExhausted: boolean;
@@ -35,6 +41,7 @@ export interface FallbackDomainResult {
 export interface PaymentCronFallbackResult {
   financial: FallbackDomainResult;
   inbox: FallbackDomainResult;
+  pending: FallbackDomainResult;
 }
 
 /** Cron-only port. */
@@ -50,10 +57,10 @@ export function emptyFallbackDomainResult(): FallbackDomainResult {
 type FallbackOutcome = NotificationOutcome | ReconcileOutcome | "deferred" | null;
 
 /**
- * One bounded, daily safety net for the two periodic sweeps that cannot run in a serverless runtime: the webhook
- * inbox and the post-approval financial reconciliation. It reuses the existing fenced claims (SKIP LOCKED plus
+ * One bounded, daily safety net for the sweeps that cannot run in a serverless runtime: the webhook inbox, the
+ * post-approval financial reconciliation and the re-read of attempts scheduled polling gave up on. It reuses the existing fenced claims (SKIP LOCKED plus
  * lease/fence), so it is safe against concurrent workers or webhook-triggered processing. Domains are isolated:
- * a failure in one never prevents or masks the other. Pending/expiry work belongs to the durable scheduler.
+ * a failure in one never prevents or masks the others. Fresh pending and expiry work belongs to the durable scheduler.
  */
 @Injectable()
 export class PaymentCronFallbackService implements PaymentCronFallbackRunner {
@@ -67,18 +74,20 @@ export class PaymentCronFallbackService implements PaymentCronFallbackRunner {
   async run(stopAt: number): Promise<PaymentCronFallbackResult> {
     const inbox = emptyFallbackDomainResult();
     const financial = emptyFallbackDomainResult();
+    const pending = emptyFallbackDomainResult();
     const domains = [
       { result: inbox, name: "inbox", margin: INBOX_WORK_MARGIN_MS, work: (canProcess: () => boolean) => this.inbox.processDueOne(canProcess, CRON_INBOX_LEASE_SECONDS) },
       { result: financial, name: "financial", margin: FINANCIAL_WORK_MARGIN_MS, work: (canProcess: () => boolean) => this.reconciliation.reconcileFinancialDueOne(canProcess) },
+      { result: pending, name: "pending", margin: PENDING_WORK_MARGIN_MS, work: (canProcess: () => boolean) => this.reconciliation.reconcileUnresolvedDueOne(canProcess) },
     ];
     const active = new Set(domains);
-    // Fast rows alternate between domains rather than letting either use the entire window.
+    // Fast rows alternate between domains rather than letting any one use the entire window.
     while (active.size > 0) {
       for (const item of active) {
         if (!await this.step(item, stopAt)) active.delete(item);
       }
     }
-    return { financial, inbox };
+    return { financial, inbox, pending };
   }
 
   private async step(
