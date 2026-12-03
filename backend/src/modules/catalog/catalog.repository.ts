@@ -8,9 +8,14 @@ import {
   catalogProductInclude,
   checkoutProductSelect,
   toCheckoutCatalogProduct,
+  toPublicCategories,
   type CatalogProduct,
   type CheckoutCatalogProduct,
+  publicProductSelect,
+  type PublicCatalogProductRecord,
 } from "./catalog.mapper";
+import type { PublicProductListQuery } from "./catalog.schemas";
+import { readPublicBrandDirectory, readPublicProductPage } from "./public-catalog-read";
 
 export interface CreateCategoryRecord {
   description?: string;
@@ -181,6 +186,42 @@ export class CatalogRepository {
 
   async productByPublicSlugWithClient(publicSlug: string): Promise<CatalogProduct | null> {
     return this.prisma.product.findUnique({ include: catalogProductInclude, where: { publicSlug } });
+  }
+
+  private async productsByIds(transaction: TransactionClient, ids: readonly string[]): Promise<PublicCatalogProductRecord[]> {
+    if (ids.length === 0) return [];
+    const products = await transaction.product.findMany({
+      select: publicProductSelect,
+      where: { id: { in: [...ids] } },
+    });
+    const byId = new Map(products.map((product) => [product.id, product]));
+    return ids.flatMap((id) => {
+      const product = byId.get(id);
+      return product ? [product] : [];
+    });
+  }
+
+  readPublicProductPage(query: PublicProductListQuery) {
+    return this.publicReadSnapshot(async (transaction) => {
+      const categories = toPublicCategories(await this.allCategories(transaction));
+      const read = await readPublicProductPage(transaction, categories, query);
+      const products = await this.productsByIds(transaction, read.ids);
+      return { ...read, products };
+    });
+  }
+
+  readPublicBrandDirectory() {
+    return this.publicReadSnapshot(async (transaction) => {
+      const categories = toPublicCategories(await this.allCategories(transaction));
+      return readPublicBrandDirectory(transaction, categories);
+    });
+  }
+
+  private publicReadSnapshot<T>(callback: (transaction: TransactionClient) => Promise<T>): Promise<T> {
+    return this.prisma.$transaction(async (transaction) => {
+      await transaction.$executeRaw`SET TRANSACTION READ ONLY`;
+      return callback(transaction);
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
   }
 
   async allProductsWithClient(): Promise<CatalogProduct[]> {

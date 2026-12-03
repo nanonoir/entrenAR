@@ -11,6 +11,31 @@ export const catalogProductInclude = {
 
 export type CatalogProduct = Prisma.ProductGetPayload<{ include: typeof catalogProductInclude }>;
 
+/** Only the columns the public product contract serializes. */
+export const publicProductSelect = {
+  brand: true,
+  categories: { select: { category: { select: { id: true, name: true, slug: true, sortOrder: true } } } },
+  compareAtPrice: true,
+  description: true,
+  id: true,
+  images: { orderBy: { position: "asc" }, select: { altText: true, id: true, position: true, storageKey: true } },
+  isBestSeller: true,
+  isFeatured: true,
+  name: true,
+  price: true,
+  publicSlug: true,
+  shortDescription: true,
+  subcategorySlugs: true,
+  tags: true,
+  variantProperties: true,
+  variants: {
+    orderBy: { id: "asc" },
+    select: { attributes: true, id: true, name: true, primaryImageId: true, quantity: true, sku: true, stockMode: true },
+  },
+} satisfies Prisma.ProductSelect;
+
+export type PublicCatalogProductRecord = Prisma.ProductGetPayload<{ select: typeof publicProductSelect }>;
+
 export const checkoutProductSelect = {
   brand: true,
   categories: { select: { categoryId: true } },
@@ -271,7 +296,7 @@ export function toAdminCatalogProduct(product: CatalogProduct): AdminCatalogProd
   };
 }
 
-export function toPublicCatalogProduct(product: CatalogProduct): PublicCatalogProduct {
+export function toPublicCatalogProduct(product: PublicCatalogProductRecord): PublicCatalogProduct {
   const productPrice = decimalToNumber(product.price);
   const categories = [...product.categories].sort((left, right) => left.category.sortOrder - right.category.sortOrder || left.category.slug.localeCompare(right.category.slug));
   const primaryCategory = categories[0]?.category;
@@ -362,7 +387,7 @@ export function isCatalogProductAvailable(product: Pick<CatalogProduct, "variant
   return product.variants.some((variant) => toPublicStockNumber(variant) > 0);
 }
 
-function aggregateVariantStock(variants: CatalogProduct["variants"]): number {
+function aggregateVariantStock(variants: PublicCatalogProductRecord["variants"]): number {
   if (variants.some((variant) => variant.stockMode === StockMode.INFINITE)) return PUBLIC_INFINITE_STOCK;
   return variants.reduce((total, variant) => total + toPublicStockNumber(variant), 0);
 }
