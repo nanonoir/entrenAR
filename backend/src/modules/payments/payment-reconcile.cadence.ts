@@ -5,6 +5,13 @@ const HOUR = 60 * MINUTE;
 export const RECONCILE_LEASE_SECONDS = 30;
 export const FINANCIAL_RECONCILE_INTERVAL_MS = 24 * HOUR;
 export const PAYMENT_SUBMISSION_STALLED_MS = MINUTE;
+/** Durable wakes of a provider-pending attempt keep the short cadence only this long, then wait at least the floor. */
+export const PROVIDER_PENDING_FAST_WINDOW_MS = 10 * MINUTE;
+export const PROVIDER_PENDING_MIN_DELAY_MS = 15 * MINUTE;
+/** How long past the retry window a failing provider re-read keeps being retried before an admin takes over. */
+export const EXPIRY_POSTPONED_GIVE_UP_MS = 24 * HOUR;
+/** Spacing of the daily cron re-read; under 24 h because the cron may fire up to an hour early. */
+export const UNRESOLVED_CRON_REREAD_MS = 20 * HOUR;
 
 /** Age thresholds (from the attempt submission, challenge creation, review start) used by cadence and attention. */
 export const PAYMENT_THRESHOLDS = {

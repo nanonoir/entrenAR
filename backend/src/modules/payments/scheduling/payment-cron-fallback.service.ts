@@ -18,6 +18,8 @@ const FINISH_MARGIN_MS = 4_000; // Non-transactional lookups and final fenced wr
 export const FINANCIAL_WORK_MARGIN_MS = MERCADOPAGO_REQUEST_TIMEOUT_MS + TRANSACTION_MARGIN_MS + FINISH_MARGIN_MS;
 // Chargebacks can apply the observation and record a dispute in separate transactions.
 export const INBOX_WORK_MARGIN_MS = FINANCIAL_WORK_MARGIN_MS + TRANSACTION_MARGIN_MS;
+// An attempt without a provider order id needs a search before the read.
+export const PENDING_WORK_MARGIN_MS = FINANCIAL_WORK_MARGIN_MS + MERCADOPAGO_REQUEST_TIMEOUT_MS;
 
 export interface FallbackDomainResult {
   budgetExhausted: boolean;
@@ -35,6 +37,7 @@ export interface FallbackDomainResult {
 export interface PaymentCronFallbackResult {
   financial: FallbackDomainResult;
   inbox: FallbackDomainResult;
+  pending: FallbackDomainResult;
 }
 
 /** Cron-only port. */
@@ -50,10 +53,10 @@ export function emptyFallbackDomainResult(): FallbackDomainResult {
 type FallbackOutcome = NotificationOutcome | ReconcileOutcome | "deferred" | null;
 
 /**
- * One bounded, daily safety net for the two periodic sweeps that cannot run in a serverless runtime: the webhook
- * inbox and the post-approval financial reconciliation. It reuses the existing fenced claims (SKIP LOCKED plus
+ * One bounded, daily safety net for the sweeps that cannot run in a serverless runtime: the webhook inbox, the
+ * post-approval financial reconciliation and the re-read of attempts scheduled polling gave up on. It reuses the existing fenced claims (SKIP LOCKED plus
  * lease/fence), so it is safe against concurrent workers or webhook-triggered processing. Domains are isolated:
- * a failure in one never prevents or masks the other. Pending/expiry work belongs to the durable scheduler.
+ * a failure in one never prevents or masks the others. Fresh pending and expiry work belongs to the durable scheduler.
  */
 @Injectable()
 export class PaymentCronFallbackService implements PaymentCronFallbackRunner {
@@ -67,18 +70,20 @@ export class PaymentCronFallbackService implements PaymentCronFallbackRunner {
   async run(stopAt: number): Promise<PaymentCronFallbackResult> {
     const inbox = emptyFallbackDomainResult();
     const financial = emptyFallbackDomainResult();
+    const pending = emptyFallbackDomainResult();
     const domains = [
       { result: inbox, name: "inbox", margin: INBOX_WORK_MARGIN_MS, work: (canProcess: () => boolean) => this.inbox.processDueOne(canProcess, CRON_INBOX_LEASE_SECONDS) },
       { result: financial, name: "financial", margin: FINANCIAL_WORK_MARGIN_MS, work: (canProcess: () => boolean) => this.reconciliation.reconcileFinancialDueOne(canProcess) },
+      { result: pending, name: "pending", margin: PENDING_WORK_MARGIN_MS, work: (canProcess: () => boolean) => this.reconciliation.reconcileUnresolvedDueOne(canProcess) },
     ];
     const active = new Set(domains);
-    // Fast rows alternate between domains rather than letting either use the entire window.
+    // Fast rows alternate between domains rather than letting any one use the entire window.
     while (active.size > 0) {
       for (const item of active) {
         if (!await this.step(item, stopAt)) active.delete(item);
       }
     }
-    return { financial, inbox };
+    return { financial, inbox, pending };
   }
 
   private async step(

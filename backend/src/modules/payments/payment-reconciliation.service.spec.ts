@@ -175,7 +175,7 @@ describe("PaymentReconciliationService", () => {
       expect(await service.expireOrder("order-1")).toEqual({ outcome: "released" });
       expect(reducer.expireUnpaid).toHaveBeenCalledWith("order-1", EXPIRED_WINDOW);
       reducer.expireUnpaid.mockClear();
-      expect(await service.expireOrder("order-1")).toEqual({ outcome: "postponed" });
+      expect(await service.expireOrder("order-1")).toEqual({ outcome: "postponed", retryUntil: expect.any(Date) });
       expect(reducer.expireUnpaid).not.toHaveBeenCalled();
     });
 
@@ -189,7 +189,7 @@ describe("PaymentReconciliationService", () => {
       port.getOrder.mockResolvedValue(observation);
       reducer.applyObservation.mockResolvedValue(result);
 
-      await expect(service.expireOrder("order-1")).resolves.toEqual({ outcome: "postponed" });
+      await expect(service.expireOrder("order-1")).resolves.toEqual({ outcome: "postponed", retryUntil: expect.any(Date) });
       expect(reducer.expireUnpaid).not.toHaveBeenCalled();
     });
   });
@@ -213,7 +213,7 @@ describe("PaymentReconciliationService", () => {
         .mockResolvedValueOnce({ status: PaymentAttemptStatus.SUBMITTING, submittedAt: new Date(now.getTime() - 60_000) })
         .mockResolvedValueOnce({ nextReconcileAt, status: PaymentAttemptStatus.UNKNOWN });
 
-      await expect(service.reconcileAttempt("a")).resolves.toEqual({ nextReconcileAt, outcome: "not_due" });
+      await expect(service.reconcileAttempt("a")).resolves.toEqual({ nextReconcileAt, outcome: "not_due", status: PaymentAttemptStatus.UNKNOWN });
       expect(reducer.markUnknown).toHaveBeenCalledWith("a", { lastError: "submission_stalled", stalledSubmission: true });
       expect(port.searchOrders).not.toHaveBeenCalled();
       expect(port.createOrder).not.toHaveBeenCalled();

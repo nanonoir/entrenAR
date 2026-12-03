@@ -154,12 +154,13 @@ export class SchedulerController {
       result = await this.fallbackRunner.run(stopAt);
     } catch {
       const failed = { ...emptyFallbackDomainResult(), failed: true, needsContinuation: true };
-      result = { financial: failed, inbox: failed };
+      result = { financial: failed, inbox: failed, pending: failed };
     }
-    const failed = result.inbox.failed || result.financial.failed;
+    const domains = [result.inbox, result.financial, result.pending];
+    const failed = domains.some((domain) => domain.failed);
     const entry = JSON.stringify({ event: "payment_cron_fallback_finished", ...result });
     if (failed) this.logger.error(entry);
-    else if (result.inbox.needsContinuation || result.financial.needsContinuation) this.logger.warn(entry);
+    else if (domains.some((domain) => domain.needsContinuation)) this.logger.warn(entry);
     else this.logger.log(entry);
     return { result, ...(failed ? { failed: true as const } : {}) };
   }

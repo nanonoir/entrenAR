@@ -15,6 +15,7 @@ import {
   StockMode,
 } from "../src/generated/prisma/enums";
 import {
+  canceledOrder,
   failedOrder,
   processedAccreditedOrder,
 } from "../src/modules/payments/mercadopago/__fixtures__/orders.fixtures";
@@ -322,6 +323,54 @@ describe("Mercado Pago expiry and reconciliation (PostgreSQL integration, mocked
     }
   });
 
+  it("lets the daily cron re-read a given-up attempt once and compensate exactly once", async () => {
+    const scenario = await createScenario({ attemptStatus: PaymentAttemptStatus.UNKNOWN, nextReconcileAt: new Date(0) });
+    const where = { id: scenario.attemptId };
+    await prisma.paymentAttempt.update({ data: { submittedAt: new Date(Date.now() - 31 * MINUTE) }, where });
+    // Park other scenarios so the one-row claim picks this one.
+    await prisma.paymentAttempt.updateMany({
+      data: { nextReconcileAt: new Date(Date.now() + 60 * MINUTE) },
+      where: { id: { not: scenario.attemptId }, nextReconcileAt: { not: null } },
+    });
+    port.searchOrders.mockResolvedValue([]);
+
+    expect(await reconciliation.reconcileUnresolvedDueOne(() => true)).toBe("unresolved");
+    const open = await prisma.paymentAttempt.findUniqueOrThrow({ include: { payment: true }, where });
+    expect(open.nextReconcileAt!.getTime()).toBeGreaterThan(Date.now() + 19 * 60 * MINUTE);
+    expect(open.payment.attentionReason).toBe("unresolved_unknown_outcome");
+    expect(await reconciliation.reconcileUnresolvedDueOne(() => true)).toBeNull();
+    expect(await restorationsOf(scenario.variantId)).toBe(0);
+
+    const cancelled = providerOrder(canceledOrder, scenario.orderId);
+    await prisma.paymentAttempt.update({ data: { nextReconcileAt: new Date(0), providerOrderId: cancelled.id }, where });
+    port.getOrder.mockResolvedValue(cancelled);
+    expect(await reconciliation.reconcileUnresolvedDueOne(() => true)).toBe("applied");
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: scenario.orderId } })).status).toBe(OrderStatus.CANCELLED);
+    expect(await reconciliation.reconcileUnresolvedDueOne(() => true)).toBeNull();
+    expect(await restorationsOf(scenario.variantId)).toBe(1);
+  });
+
+  it("flags and stops a postponed expiry a day past its window without releasing stock", async () => {
+    const retryUntil = new Date(Date.now() - 25 * 60 * MINUTE);
+    const scenario = await createScenario({ attemptStatus: PaymentAttemptStatus.REJECTED, retryUntil });
+    const rejected = providerOrder(failedOrder, scenario.orderId);
+    await prisma.paymentAttempt.update({ data: { providerOrderId: rejected.id }, where: { id: scenario.attemptId } });
+    port.getOrder.mockRejectedValue(new MercadoPagoOrdersError("down", { category: MERCADOPAGO_ERROR_CATEGORY.TRANSIENT }));
+    const scheduled = new ScheduledWorkRepository(prisma);
+    const work = await scheduled.schedule(prisma, { deadline: retryUntil, kind: "expire", subjectKey: scenario.orderId });
+    const handler = new PaymentExpiryHandler(reconciliation, moduleFixture.get(PaymentsRepository));
+
+    try {
+      const claim = await scheduled.claim(work);
+      expect(await handler.handle(claim!)).toEqual({ type: "done" });
+      const payment = await prisma.orderPayment.findUniqueOrThrow({ where: { orderId: scenario.orderId } });
+      expect(payment.attentionReason).toBe("unverified_expiry");
+      expect(await restorationsOf(scenario.variantId)).toBe(0);
+    } finally {
+      await prisma.scheduledWork.deleteMany({ where: { id: work.id } });
+    }
+  });
+
   it("requires a due attempt deadline and respects persisted Retry-After on repeated targeted wake-ups", async () => {
     const { attemptId } = await createScenario({ attemptStatus: PaymentAttemptStatus.PROCESSING, providerOrderId: `ORD-due-${suffix}` });
     const where = { id: attemptId };
@@ -330,7 +379,7 @@ describe("Mercado Pago expiry and reconciliation (PostgreSQL integration, mocked
     const [{ now }] = await prisma.$queryRaw<[{ now: Date }]>`SELECT clock_timestamp() AS "now"`;
     const future = new Date(now.getTime() + MINUTE);
     await prisma.paymentAttempt.update({ data: { nextReconcileAt: future }, where });
-    expect(await reconciliation.reconcileAttempt(attemptId)).toEqual({ nextReconcileAt: future, outcome: "not_due" });
+    expect(await reconciliation.reconcileAttempt(attemptId)).toMatchObject({ nextReconcileAt: future, outcome: "not_due" });
     expect(port.getOrder).not.toHaveBeenCalled();
 
     port.getOrder.mockRejectedValue(new MercadoPagoOrdersError("down", {
@@ -343,7 +392,7 @@ describe("Mercado Pago expiry and reconciliation (PostgreSQL integration, mocked
     expect(first).toEqual({
       nextReconcileAt: row.nextReconcileAt, outcome: "failed", reconcileLeaseUntil: null, status: row.status, submittedAt: row.submittedAt,
     });
-    expect(await reconciliation.reconcileAttempt(attemptId)).toEqual({ nextReconcileAt: row.nextReconcileAt, outcome: "not_due" });
+    expect(await reconciliation.reconcileAttempt(attemptId)).toMatchObject({ nextReconcileAt: row.nextReconcileAt, outcome: "not_due" });
     expect(port.getOrder).toHaveBeenCalledTimes(1);
   });
 

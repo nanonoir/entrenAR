@@ -2,7 +2,6 @@ import {
   PaymentExpiryHandler,
   PaymentReconcileHandler,
   SCHEDULED_EXPIRY_BLOCKED_DELAY_MS,
-  SCHEDULED_EXPIRY_POSTPONED_DELAY_MS,
   SCHEDULED_RECONCILE_BUSY_DELAY_MS,
 } from "./payment-scheduled-work.handlers";
 import type { ScheduledWorkClaim } from "./scheduled-work.repository";
@@ -15,7 +14,7 @@ const after = (ms: number) => new Date(NOW.getTime() + ms);
 
 describe("PaymentExpiryHandler", () => {
   const build = (result: unknown) => {
-    const reconciliation = { expireOrder: jest.fn().mockResolvedValue(result) };
+    const reconciliation = { escalateExpiry: jest.fn(), expireOrder: jest.fn().mockResolvedValue(result) };
     return { handler: new PaymentExpiryHandler(reconciliation, { databaseNow: async () => NOW }), reconciliation };
   };
 
@@ -37,9 +36,25 @@ describe("PaymentExpiryHandler", () => {
   });
 
   it("retries a postponed release and lets reconciliation errors reach the runner", async () => {
-    const { handler, reconciliation } = build({ outcome: "postponed" });
-    expect(await handler.handle(claim("expire", "order-1"))).toMatchObject({ at: after(SCHEDULED_EXPIRY_POSTPONED_DELAY_MS), type: "retry" });
+    const { handler, reconciliation } = build({ outcome: "postponed", retryUntil: NOW });
+    expect(await handler.handle(claim("expire", "order-1"))).toMatchObject({ at: after(15 * 60_000), type: "retry" });
     reconciliation.expireOrder.mockRejectedValue(new Error("db down"));
+    await expect(handler.handle(claim("expire", "order-1"))).rejects.toThrow("db down");
+  });
+
+  it.each([[0, 15], [29, 15], [30, 60], [119, 60], [120, 360], [1_439, 360]])(
+    "backs a postponed release %i min past the window off by %i min", async (overdue, delay) => {
+      const { handler, reconciliation } = build({ outcome: "postponed", retryUntil: after(-overdue * 60_000) });
+      expect(await handler.handle(claim("expire", "order-1"))).toEqual({ at: after(delay * 60_000), reason: "postponed", type: "retry" });
+      expect(reconciliation.escalateExpiry).not.toHaveBeenCalled();
+    },
+  );
+
+  it("flags the order and stops a release still postponed a day later, only once the flag is written", async () => {
+    const { handler, reconciliation } = build({ outcome: "postponed", retryUntil: after(-24 * 60 * 60_000) });
+    expect(await handler.handle(claim("expire", "order-1"))).toEqual({ type: "done" });
+    expect(reconciliation.escalateExpiry).toHaveBeenCalledWith("order-1");
+    reconciliation.escalateExpiry.mockRejectedValue(new Error("db down"));
     await expect(handler.handle(claim("expire", "order-1"))).rejects.toThrow("db down");
   });
 });
@@ -121,6 +136,23 @@ describe("PaymentReconcileHandler", () => {
     const { handler, reconciliation } = build({ nextReconcileAt: null, outcome: "unresolved", submittedAt: after(-31 * MINUTE) });
     reconciliation.escalateUnknown.mockRejectedValue(new Error("db down"));
     await expect(handler.handle(claim("reconcile", "a"))).rejects.toThrow("db down");
+  });
+
+  it.each(["PROCESSING", "ACTION_REQUIRED"])("never polls %s faster than 15 min after the first 10 min", async (status) => {
+    for (const outcome of ["applied", "not_due"]) {
+      const handle = (age: number, next: number) => build({
+        nextReconcileAt: after(next * MINUTE), outcome, status, submittedAt: after(-age * MINUTE),
+      }).handler.handle(claim("reconcile", "a"));
+      expect(await handle(9, 2)).toMatchObject({ at: after(2 * MINUTE), type: "retry" });
+      expect(await handle(10, 2)).toMatchObject({ at: after(15 * MINUTE), type: "retry" });
+      expect(await handle(60, 30)).toMatchObject({ at: after(30 * MINUTE), type: "retry" });
+    }
+  });
+
+  it("stops an old UNKNOWN attempt whose read was already done elsewhere", async () => {
+    const { handler, reconciliation } = build({ nextReconcileAt: after(60 * MINUTE), outcome: "not_due", submittedAt: after(-31 * MINUTE) });
+    expect(await handler.handle(claim("reconcile", "a"))).toEqual({ type: "done" });
+    expect(reconciliation.escalateUnknown).toHaveBeenCalledWith("a");
   });
 
   it("retries when another lease holds the attempt", async () => {

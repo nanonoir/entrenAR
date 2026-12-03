@@ -40,7 +40,7 @@ const RESET_REPORT = {
 };
 
 const DOMAIN_OK = { ...emptyFallbackDomainResult(), processed: 1 };
-const FALLBACK_RESULT = { financial: { ...DOMAIN_OK, needsContinuation: true }, inbox: DOMAIN_OK };
+const FALLBACK_RESULT = { financial: { ...DOMAIN_OK, needsContinuation: true }, inbox: DOMAIN_OK, pending: DOMAIN_OK };
 
 function build(options: { runtime?: Partial<SchedulerRuntime>; handlers?: ScheduledWorkHandlers; deliver?: unknown; recover?: unknown; reset?: unknown; fallback?: unknown } = {}) {
   const runtime = loadSchedulerRuntime(QSTASH_ENV);
@@ -197,6 +197,7 @@ describe("SchedulerController.cron", () => {
       const fallback = {
         financial: { ...DOMAIN_OK, failures: 1, needsContinuation: true, unresolved: 1 },
         inbox: { ...DOMAIN_OK, needsContinuation: true, retries: 1 },
+        pending: DOMAIN_OK,
       };
       const { controller } = build({ fallback, runtime: { paymentFallback: true } });
       await expect(controller.cron(`Bearer ${SECRET}`)).resolves.toMatchObject({ fallback, ok: true });

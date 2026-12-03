@@ -11,7 +11,9 @@ import {
 import {
   FINANCIAL_RECONCILE_INTERVAL_MS,
   PAYMENT_SUBMISSION_STALLED_MS,
+  PAYMENT_THRESHOLDS,
   RECONCILE_LEASE_SECONDS,
+  UNRESOLVED_CRON_REREAD_MS,
   mapWithLimit,
   pendingReconcileDelayMs,
 } from "./payment-reconcile.cadence";
@@ -27,7 +29,7 @@ const PENDING_RECONCILE_STATUSES: readonly PaymentAttemptStatus[] = [PaymentAtte
 const PENDING_RECONCILE_DUE = Prisma.sql`"status" IN (${Prisma.join(PENDING_RECONCILE_STATUSES.map((status) => Prisma.sql`${status}::"PaymentAttemptStatus"`))})
   AND "nextReconcileAt" <= (clock_timestamp() AT TIME ZONE 'UTC')`;
 
-export type ReconcileKind = "financial" | "pending";
+export type ReconcileKind = "financial" | "pending" | "unresolved";
 export type ReconcileOutcome = "applied" | "failed" | "stale" | "unresolved";
 export type ExpiryOutcome = "postponed" | "released" | "skipped";
 
@@ -35,7 +37,7 @@ const UNSETTLED_FOR_EXPIRY: readonly PaymentAttemptStatus[] = [PaymentAttemptSta
 
 export type AttemptReconcileResult =
   | { outcome: "settled" }
-  | { nextReconcileAt: Date; outcome: "not_due" }
+  | { nextReconcileAt: Date; outcome: "not_due"; status?: PaymentAttemptStatus; submittedAt?: Date }
   | {
     nextReconcileAt: Date | null;
     outcome: ReconcileOutcome | "leased";
@@ -47,8 +49,8 @@ export type AttemptReconcileResult =
 const scheduledAttemptState = { nextReconcileAt: true, reconcileLeaseUntil: true, status: true, submittedAt: true } as const;
 
 export type OrderExpiryResult =
-  | { outcome: "released" | "skipped" | "postponed" | "blocked" }
-  | { outcome: "not_due"; retryUntil: Date };
+  | { outcome: "released" | "skipped" | "blocked" }
+  | { outcome: "not_due" | "postponed"; retryUntil: Date };
 
 export type ProviderOrderLocation = { kind: "found"; providerOrderId: string } | { kind: "absent" } | { kind: "unresolved" };
 
@@ -76,8 +78,16 @@ export class PaymentReconciliationService {
 
   async claimDue(kind: ReconcileKind, limit: number): Promise<ClaimedAttempt[]> {
     const bounded = Math.min(Math.max(limit, 1), 20);
+    // Old attempts nothing else polls: UNKNOWN, or provider-pending without a live scheduled wake.
     const due = kind === "pending"
       ? PENDING_RECONCILE_DUE
+      : kind === "unresolved"
+      ? Prisma.sql`${PENDING_RECONCILE_DUE}
+          AND "submittedAt" <= (clock_timestamp() AT TIME ZONE 'UTC') - make_interval(secs => ${PAYMENT_THRESHOLDS.unknownAttentionMs / 1_000})
+          AND ("status" = 'UNKNOWN'::"PaymentAttemptStatus" OR NOT EXISTS (
+            SELECT 1 FROM "ScheduledWork" work
+            WHERE work."kind" = 'RECONCILE'::"ScheduledWorkKind" AND work."subjectKey" = "PaymentAttempt"."id"
+              AND work."status" IN ('PENDING', 'PROCESSING')))`
       : Prisma.sql`"status" IN ('APPROVED'::"PaymentAttemptStatus", 'PARTIALLY_REFUNDED'::"PaymentAttemptStatus")
           AND "providerOrderId" IS NOT NULL
           AND ("nextReconcileAt" <= (clock_timestamp() AT TIME ZONE 'UTC')
@@ -145,7 +155,7 @@ export class PaymentReconciliationService {
 
     const { nextReconcileAt, reconcileLeaseUntil, status, submittedAt } = row;
     if (!claim && nextReconcileAt && nextReconcileAt > await this.repository.databaseNow()) {
-      return { nextReconcileAt, outcome: "not_due" };
+      return { nextReconcileAt, outcome: "not_due", status, submittedAt };
     }
     return { nextReconcileAt, outcome, reconcileLeaseUntil, status, submittedAt };
   }
@@ -165,8 +175,25 @@ export class PaymentReconciliationService {
   async reconcileFinancialDueOne(canProcess: () => boolean): Promise<ReconcileOutcome | "deferred" | null> {
     const [claim] = await this.claimDue("financial", 1);
     if (!claim) return null;
-    if (canProcess()) return this.reconcileClaimed(claim);
+    return canProcess() ? this.reconcileClaimed(claim) : this.defer(claim);
+  }
 
+  /**
+   * Daily cron re-read of one attempt that scheduled polling gave up on. An outcome is applied by the reducer as
+   * usual; whatever stays open is not read again until the next day, and an UNKNOWN one stays flagged.
+   */
+  async reconcileUnresolvedDueOne(canProcess: () => boolean): Promise<ReconcileOutcome | "deferred" | null> {
+    const [claim] = await this.claimDue("unresolved", 1);
+    if (!claim) return null;
+    if (!canProcess()) return this.defer(claim);
+
+    const outcome = await this.reconcileClaimed(claim, UNRESOLVED_CRON_REREAD_MS);
+    const row = await this.prisma.paymentAttempt.findUnique({ select: { status: true }, where: { id: claim.id } });
+    if (row?.status === PaymentAttemptStatus.UNKNOWN) await this.escalateUnknown(claim.id);
+    return outcome;
+  }
+
+  private async defer(claim: ClaimedAttempt): Promise<"deferred"> {
     await this.prisma.paymentAttempt.updateMany({
       data: { reconcileLeaseUntil: null },
       where: { id: claim.id, reconcileFence: claim.reconcileFence },
@@ -174,7 +201,7 @@ export class PaymentReconciliationService {
     return "deferred";
   }
 
-  async reconcileClaimed(claim: ClaimedAttempt): Promise<ReconcileOutcome> {
+  async reconcileClaimed(claim: ClaimedAttempt, minDelayMs = 0): Promise<ReconcileOutcome> {
     let outcome: ReconcileOutcome = "failed";
     let retryAfterMs = 0;
     try {
@@ -192,7 +219,7 @@ export class PaymentReconciliationService {
       this.logger.warn(JSON.stringify({ attemptId: claim.id, error: describe(error), event: "payment_reconcile_failed", ...providerFailure(error) }));
     }
 
-    if (outcome !== "stale") await this.release(claim, retryAfterMs);
+    if (outcome !== "stale") await this.release(claim, retryAfterMs, minDelayMs);
     return outcome;
   }
 
@@ -234,7 +261,7 @@ export class PaymentReconciliationService {
   }
 
   /** Clears the lease and schedules the next read; only the claim that owns the fence may write. */
-  private async release(claim: ClaimedAttempt, retryAfterMs: number): Promise<void> {
+  private async release(claim: ClaimedAttempt, retryAfterMs: number, minDelayMs: number): Promise<void> {
     try {
       const now = await this.repository.databaseNow();
       const row = await this.prisma.paymentAttempt.findUnique({
@@ -250,7 +277,7 @@ export class PaymentReconciliationService {
           attemptAgeMs: now.getTime() - row.submittedAt.getTime(),
           reviewAgeMs: reviewStartedAt ? now.getTime() - reviewStartedAt.getTime() : undefined,
         });
-        nextReconcileAt = new Date(now.getTime() + Math.max(delay, retryAfterMs));
+        nextReconcileAt = new Date(now.getTime() + Math.max(delay, retryAfterMs, minDelayMs));
       } else if (FINANCIAL_ATTEMPT_STATUSES.includes(row.status)) {
         nextReconcileAt = new Date(now.getTime() + Math.max(FINANCIAL_RECONCILE_INTERVAL_MS, retryAfterMs));
       }
@@ -284,15 +311,26 @@ export class PaymentReconciliationService {
     if (payment.attempts.some((attempt) => !NONPAYABLE_ATTEMPT_STATUSES.includes(attempt.status))) return { outcome: "skipped" };
     // No window means a payment is still being worked on elsewhere; the retry window reschedules expiry.
     if (payment.retryUntil === null) return { outcome: "skipped" };
-    if (payment.retryUntil.getTime() > now.getTime()) return { outcome: "not_due", retryUntil: payment.retryUntil };
+    const { retryUntil } = payment;
+    if (retryUntil.getTime() > now.getTime()) return { outcome: "not_due", retryUntil };
 
     try {
-      if (!await this.verifyNonpayableAttempts(payment.attempts)) return { outcome: "postponed" };
-      return { outcome: (await this.reducer.expireUnpaid(orderId, payment.retryUntil)) ? "released" : "skipped" };
+      if (!await this.verifyNonpayableAttempts(payment.attempts)) return { outcome: "postponed", retryUntil };
+      return { outcome: (await this.reducer.expireUnpaid(orderId, retryUntil)) ? "released" : "skipped" };
     } catch (error) {
       this.logger.warn(JSON.stringify({ error: describe(error), event: "payment_expiry_postponed", orderId }));
-      return { outcome: "postponed" };
+      return { outcome: "postponed", retryUntil };
     }
+  }
+
+  /** Flags an expired order whose provider state could not be verified; stock stays held for an admin. */
+  async escalateExpiry(orderId: string): Promise<void> {
+    const attempt = await this.prisma.paymentAttempt.findFirst({
+      orderBy: { attemptNumber: "desc" },
+      select: { id: true },
+      where: { payment: { orderId } },
+    });
+    if (attempt) await this.reducer.flagAttention(attempt.id, "unverified_expiry");
   }
 
   /**
