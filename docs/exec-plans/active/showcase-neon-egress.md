@@ -131,3 +131,12 @@ Proposed fix (not applied): back off exponentially for `unresolved`/`failed` rec
 Fix on `fix/reconcile-retry-backoff` (not deployed, no migration): the scheduled reconcile handler backs unresolved reads off by attempt age (15 min, 1 h, 6 h), and completes the wake of an attempt still `UNKNOWN` at 30 minutes after flagging `unresolved_unknown_outcome`. Blocked expiry waits 6 h. Postponed expiry backs off the same way and stops with `unverified_expiry` 24 hours past the window. Open `PROCESSING`/`ACTION_REQUIRED` reads are at least 15 minutes apart after the first 10. The daily payment fallback (`PAYMENT_FALLBACK_CRON_ENABLED`) re-reads up to 10 given-up attempts once a day; stopped expiries are left to an admin.
 
 Follow-up the same day: admin product create, edit and duplicate apply the same sanitizer (catalog tests: 154 passed, 18 skipped). The read-only fallback snapshot on `fix/showcase-static-storefront` was regenerated from `run-20261203110746049-516d6b0a` (686 products, descriptions with residue 100 to 0, all other fields unchanged).
+
+## Reconcile retry backoff rollout (2026-12-03)
+
+- entrenar-api: Fluid compute on, default function max duration 300 s (no change needed). Production env already had `PAYMENT_FALLBACK_CRON_ENABLED=true`, `PAYMENT_SCHEDULER_ENABLED=true`; `CRON_SECRET` present (value not read).
+- Deployed `fix/reconcile-retry-backoff` @ e84d7e5 as dpl_6fTGUGPZwtmwV9cw2PhHXaBYM1oV (rollback target: dpl_EhLH42aMProrRyWE75oa2WWfDBeD).
+- Smoke: health live/ready 200, products total 686, unauthenticated cron 401, unsigned webhook 401, entrenar.shop home 200.
+- Neon EntrenAR-prod baseline 15:39 UTC: transfer 41,499,621 B, compute 3,482 s, active 13,904 s (endpoint active from checks).
+- 19:41 UTC: transfer 44,562,286 B (+3.06 MB in 4 h), compute 5,379 s, active 21,352 s; endpoint idle, last active 18:59:12Z, suspended 19:04:17Z (~5 min idle suspend confirmed).
+- Production runtime logs (Hobby retains ~30 min; 926 lines sampled): zero `scheduler` requests, so no recurring 5-min `/internal/scheduler/qstash` calls.
