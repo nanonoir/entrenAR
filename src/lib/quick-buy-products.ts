@@ -37,15 +37,8 @@ export async function getQuickBuyProductBySlug(slug: string): Promise<QuickBuyPr
   return toQuickBuyProduct(result.data);
 }
 
-export async function getQuickBuyOfferProducts(excludedProductIds?: string | string[]): Promise<QuickBuyOfferResult> {
-  const excludedIds = new Set(
-    Array.isArray(excludedProductIds)
-      ? excludedProductIds
-      : excludedProductIds
-        ? [excludedProductIds]
-        : [],
-  );
-
+/** Every current offer candidate, independent of the cart, so one cached read serves all visitors. */
+export async function getQuickBuyOfferCandidates(): Promise<QuickBuyOfferResult> {
   const result = await getCatalogRepository().getPublicListing({
     limit: OFFER_CANDIDATE_LIMIT,
     offersOnly: true,
@@ -58,10 +51,27 @@ export async function getQuickBuyOfferProducts(excludedProductIds?: string | str
 
   return {
     products: result.data.items
-      .filter((product) => !excludedIds.has(product.id))
       .filter((product) => product.compareAtPrice !== undefined && product.compareAtPrice > product.price)
-      .slice(0, OFFER_RESULT_LIMIT)
       .map(toQuickBuyProduct),
     unavailable: false,
   };
+}
+
+export function selectQuickBuyOffers(candidates: QuickBuyOfferResult, excludedProductIds?: string | string[]): QuickBuyOfferResult {
+  const excludedIds = new Set(
+    Array.isArray(excludedProductIds)
+      ? excludedProductIds
+      : excludedProductIds
+        ? [excludedProductIds]
+        : [],
+  );
+
+  return {
+    products: candidates.products.filter((product) => !excludedIds.has(product.id)).slice(0, OFFER_RESULT_LIMIT),
+    unavailable: candidates.unavailable,
+  };
+}
+
+export async function getQuickBuyOfferProducts(excludedProductIds?: string | string[]): Promise<QuickBuyOfferResult> {
+  return selectQuickBuyOffers(await getQuickBuyOfferCandidates(), excludedProductIds);
 }

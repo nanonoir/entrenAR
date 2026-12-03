@@ -10,20 +10,23 @@
  * The cache runs only when Next.js sets `NEXT_RUNTIME` to `nodejs` or `edge`.
  * The shared adapter therefore stays uncached in the browser and in plain Node.
  *
- * Eligible keys are finite:
- * - `GET /categories`
- * - `GET /brands`
- * - `GET /products` with only `page` (1..maxPage), `limit` (allowlist),
- *   `sort` (the public sort enum), and `offersOnly`
+ * Eligible reads:
+ * - `GET /categories` and `GET /brands`
+ * - `GET /products/{slug}` and `GET /products/{slug}/related`
+ * - `GET /products` with only `page` (1..maxPage), `limit` (allowlist), `sort`,
+ *   `offersOnly`, and the route scope: `categorySlug` (optionally with one
+ *   `subcategorySlugs` value) or `brandSlug`
  *
- * Cardinality = collections + maxPage * limits * sorts * 2 offer states.
- * Search, taxonomy slugs, prices, product slugs, admin, account, checkout,
- * and credentialed requests are skipped because they are private or their
- * normalized key space is not bounded.
+ * Slugs make the key space open-ended, so only successful responses are stored
+ * (a missing product is a 404; a scoped listing must have results) and the store
+ * holds at most `maxEntries`, evicting the oldest.
+ * Search, filters, prices, admin, account, checkout, and credentialed requests
+ * are never cached.
  */
 export const PUBLIC_CATALOG_READ_CACHE_POLICY = {
   collections: ["brands", "categories"],
   limits: [12, 20, 24],
+  maxEntries: 1000,
   maxPage: 5,
   sorts: ["best-selling", "featured", "newest", "price-asc", "price-desc"],
   ttlSeconds: 60,
@@ -33,7 +36,10 @@ const CACHE_KEY_VERSION = "public-catalog-read:v1";
 const DEFAULT_LIMIT = 20;
 const DEFAULT_PAGE = 1;
 const DEFAULT_SORT = "featured";
-const LISTING_PARAMS = new Set(["limit", "offersOnly", "page", "sort"]);
+const LISTING_PARAMS = new Set(["brandSlug", "categorySlug", "limit", "offersOnly", "page", "sort", "subcategorySlugs"]);
+const SCOPE_PARAMS = ["brandSlug", "categorySlug", "subcategorySlugs"] as const;
+const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const MAX_SLUG_LENGTH = 160;
 const PRIVATE_ROOTS = new Set([
   "account",
   "admin",
@@ -58,7 +64,7 @@ const sorts = new Set<string>(PUBLIC_CATALOG_READ_CACHE_POLICY.sorts);
 export type PublicCatalogCacheSkipReason = "credentials" | "malformed" | "private" | "unbounded";
 
 export type PublicCatalogCacheDecision =
-  | { cache: true; key: string; ttlSeconds: number }
+  | { cache: true; key: string; requiresItems?: boolean; ttlSeconds: number }
   | { cache: false; reason: PublicCatalogCacheSkipReason };
 
 type CacheEntry = { body: unknown; expiresAt: number };
@@ -66,9 +72,8 @@ type CacheEntry = { body: unknown; expiresAt: number };
 const entries = new Map<string, CacheEntry>();
 const inflight = new Map<string, Promise<unknown>>();
 
-export function publicCatalogReadCacheCardinality(): number {
-  const { collections, limits: pageSizes, maxPage, sorts: sortValues } = PUBLIC_CATALOG_READ_CACHE_POLICY;
-  return collections.length + maxPage * pageSizes.length * sortValues.length * 2;
+export function publicCatalogReadCacheSize(): number {
+  return entries.size;
 }
 
 export function clearPublicCatalogReadCache(): void {
@@ -89,9 +94,21 @@ export function decidePublicCatalogReadCache(path: string, headers?: Headers): P
     return { cache: true, key: `${CACHE_KEY_VERSION}|${url.pathname.slice(1)}`, ttlSeconds };
   }
 
+  const detail = /^\/products\/([^/]+)(\/related)?$/.exec(url.pathname);
+  if (detail) {
+    const [, slug = "", related] = detail;
+    if (!isSlug(slug) || [...url.searchParams.keys()].length > 0) return { cache: false, reason: "unbounded" };
+    return { cache: true, key: `${CACHE_KEY_VERSION}|${related ? "related" : "product"}|${slug}`, ttlSeconds };
+  }
+
   const listing = url.pathname === "/products" ? normalizeListing(url.searchParams) : null;
   if (!listing) return { cache: false, reason: "unbounded" };
-  return { cache: true, key: `${CACHE_KEY_VERSION}|products|${listing}`, ttlSeconds };
+  return {
+    cache: true,
+    key: `${CACHE_KEY_VERSION}|products|${listing.key}`,
+    ...(listing.scoped ? { requiresItems: true } : {}),
+    ttlSeconds,
+  };
 }
 
 export function readPublicCatalogJson<T>({
@@ -118,9 +135,10 @@ export function readPublicCatalogJson<T>({
   if (pending) return pending.then((body) => cloneBody<T>(body));
 
   const promise = load().then((body) => {
+    if (decision.requiresItems && !hasItems(body)) return body;
     try {
       const stored = cloneBody<T>(body);
-      entries.set(decision.key, { body: stored, expiresAt: now() + decision.ttlSeconds * 1000 });
+      storeEntry(decision.key, { body: stored, expiresAt: now() + decision.ttlSeconds * 1000 });
       return stored;
     } catch {
       return body;
@@ -130,6 +148,24 @@ export function readPublicCatalogJson<T>({
   });
   inflight.set(decision.key, promise);
   return promise.then((body) => cloneBody<T>(body));
+}
+
+function storeEntry(key: string, entry: CacheEntry): void {
+  entries.delete(key);
+  while (entries.size >= PUBLIC_CATALOG_READ_CACHE_POLICY.maxEntries) {
+    const oldest = entries.keys().next().value;
+    if (oldest === undefined) break;
+    entries.delete(oldest);
+  }
+  entries.set(key, entry);
+}
+
+function hasItems(body: unknown): boolean {
+  return typeof body === "object" && body !== null && "total" in body && typeof body.total === "number" && body.total > 0;
+}
+
+function isSlug(value: string): boolean {
+  return value.length <= MAX_SLUG_LENGTH && SLUG.test(value);
 }
 
 function publicCatalogReadCacheEnabled(): boolean {
@@ -149,7 +185,7 @@ function parseCatalogPath(path: string): URL | null {
   return url;
 }
 
-function normalizeListing(params: URLSearchParams): string | null {
+function normalizeListing(params: URLSearchParams): { key: string; scoped: boolean } | null {
   const values = new Map<string, string>();
   for (const [key, value] of params) {
     if (!LISTING_PARAMS.has(key) || values.has(key)) return null;
@@ -162,7 +198,18 @@ function normalizeListing(params: URLSearchParams): string | null {
   const offers = values.get("offersOnly");
   if (page === null || limit === null || !limits.has(limit) || !sorts.has(sort)) return null;
   if (offers !== undefined && offers !== "true" && offers !== "false") return null;
-  return `limit=${limit}|offers=${offers === "true" ? 1 : 0}|page=${page}|sort=${sort}`;
+  const scope = SCOPE_PARAMS.flatMap((name) => {
+    const value = values.get(name);
+    return value === undefined ? [] : [{ name, value }];
+  });
+  if (scope.some(({ value }) => !isSlug(value))) return null;
+  if (values.has("brandSlug") && values.has("categorySlug")) return null;
+  if (values.has("subcategorySlugs") && !values.has("categorySlug")) return null;
+  const scopeKey = scope.map(({ name, value }) => `|${name}=${value}`).join("");
+  return {
+    key: `limit=${limit}|offers=${offers === "true" ? 1 : 0}|page=${page}|sort=${sort}${scopeKey}`,
+    scoped: scope.length > 0,
+  };
 }
 
 function boundedInteger(value: string | undefined, max: number, fallback: number): number | null {

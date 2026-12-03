@@ -6,7 +6,7 @@ import {
   clearPublicCatalogReadCache,
   decidePublicCatalogReadCache,
   PUBLIC_CATALOG_READ_CACHE_POLICY,
-  publicCatalogReadCacheCardinality,
+  publicCatalogReadCacheSize,
   readPublicCatalogJson,
 } from "../../src/lib/api/catalog/public-catalog-read-cache";
 
@@ -18,6 +18,8 @@ async function main(): Promise<void> {
     clearPublicCatalogReadCache();
     assertPolicy();
     await assertStore();
+    await assertScopedAndDetail();
+    await assertCartOffersRoute();
     await assertClient();
   } finally {
     clearPublicCatalogReadCache();
@@ -28,10 +30,7 @@ async function main(): Promise<void> {
 }
 
 function assertPolicy(): void {
-  const { collections, limits, maxPage, sorts, ttlSeconds } = PUBLIC_CATALOG_READ_CACHE_POLICY;
-  const cardinality = collections.length + maxPage * limits.length * sorts.length * 2;
-  assert.equal(publicCatalogReadCacheCardinality(), cardinality);
-  assert.ok(cardinality <= 200);
+  const { sorts, ttlSeconds } = PUBLIC_CATALOG_READ_CACHE_POLICY;
   assert.equal(ttlSeconds, 60);
   assert.deepEqual([...sorts].sort(), Object.values(CATALOG_LISTING_SORT).sort());
 
@@ -47,9 +46,15 @@ function assertPolicy(): void {
 
   for (const path of [
     "/products?search=creatina",
-    "/products?categorySlug=creatina&limit=20&page=1",
+    "/products?categorySlug=creatina&brandSlug=ena",
+    "/products?subcategorySlugs=creatina",
+    "/products?categorySlug=creatina&subcategorySlugs=a,b",
+    "/products?categorySlug=creatina&categorySlugs=vitaminas",
+    "/products?brandSlugs=ena",
+    "/products/whey-protein?preview=1",
+    "/products/Whey%20Protein",
+    "/products/whey-protein/other",
     "/products?minPrice=10&limit=20&page=1",
-    "/products/whey-protein",
     "/products?limit=100&page=1&sort=featured",
     "/products?limit=12&page=6&sort=featured",
     "/admin/products?page=1&limit=12",
@@ -118,6 +123,69 @@ async function assertStore(): Promise<void> {
   assert.equal(concurrentLoads, 1);
   assert.deepEqual(left, { ok: true });
   assert.deepEqual(right, { ok: true });
+}
+
+async function assertScopedAndDetail(): Promise<void> {
+  process.env.NEXT_RUNTIME = "nodejs";
+  clearPublicCatalogReadCache();
+  for (const path of [
+    "/products/whey-protein",
+    "/products/whey-protein/related",
+    "/products?categorySlug=creatina&limit=20&page=1&sort=featured",
+    "/products?brandSlug=ena&limit=20&page=1&sort=featured",
+    "/products?categorySlug=creatina&subcategorySlugs=polvo&limit=20&page=1&sort=featured",
+  ]) {
+    let loads = 0;
+    const load = async () => { loads += 1; return { total: 1 }; };
+    await readPublicCatalogJson({ load, path });
+    await readPublicCatalogJson({ load, path });
+    assert.equal(loads, 1, path);
+    await readPublicCatalogJson({ headers: new Headers({ authorization: "Bearer x" }), load, path });
+    assert.equal(loads, 2, path);
+  }
+
+  let emptyLoads = 0;
+  const empty = async () => { emptyLoads += 1; return { total: 0 }; };
+  await readPublicCatalogJson({ load: empty, path: "/products?categorySlug=unknown" });
+  await readPublicCatalogJson({ load: empty, path: "/products?categorySlug=unknown" });
+  assert.equal(emptyLoads, 2);
+
+  let missingLoads = 0;
+  const missing = async () => { missingLoads += 1; throw new CatalogApiError({ code: "NOT_FOUND", message: "missing", status: 404 }); };
+  await assert.rejects(readPublicCatalogJson({ load: missing, path: "/products/missing" }));
+  await assert.rejects(readPublicCatalogJson({ load: missing, path: "/products/missing" }));
+  assert.equal(missingLoads, 2);
+
+  clearPublicCatalogReadCache();
+  for (let index = 0; index <= PUBLIC_CATALOG_READ_CACHE_POLICY.maxEntries; index += 1) {
+    await readPublicCatalogJson({ load: async () => ({}), path: `/products/p-${index}` });
+  }
+  assert.equal(publicCatalogReadCacheSize(), PUBLIC_CATALOG_READ_CACHE_POLICY.maxEntries);
+}
+
+async function assertCartOffersRoute(): Promise<void> {
+  process.env.NEXT_RUNTIME = "nodejs";
+  delete process.env.NEXT_PUBLIC_DATA_SOURCE;
+  clearPublicCatalogReadCache();
+  const { GET } = await import("../../src/app/api/catalog/offers/route");
+  const originalFetch = globalThis.fetch;
+  let originCalls = 0;
+  let available = false;
+  globalThis.fetch = async () => {
+    originCalls += 1;
+    return available
+      ? json({ facets: {}, items: [], limit: 24, page: 1, priceBounds: {}, total: 0, totalPages: 0 })
+      : json({}, 503);
+  };
+  try {
+    assert.equal((await GET()).status, 503);
+    available = true;
+    assert.equal((await GET()).status, 200);
+    assert.equal((await GET()).status, 200);
+    assert.equal(originCalls, 2);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 }
 
 async function assertClient(): Promise<void> {

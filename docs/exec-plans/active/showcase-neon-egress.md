@@ -55,21 +55,34 @@ Harness: `tests/egress/measure-db-egress.ts` from `chore/egress-measurement`, sa
 | Flow | Before DB→API | After, uncached | After, repeat visit |
 | --- | ---: | ---: | ---: |
 | Home | 3,502,574 | 62,783 | 0 |
-| Home as deployed (`a0524b6`, 7-page fan-out) | 24,522,288 | replaced by Home | |
-| Category listing | 3,507,892 | 101,535 | 96,217 |
+| Home as deployed (`a0524b6`, all-pages fan-out) | 24,522,288 | replaced by Home | |
+| Category listing | 3,507,892 | 101,535 | 0 |
 | Brand directory | 3,502,574 | 8,725 | 0 |
-| Product detail + related | 24,531,488 | 181,443 | 181,443 |
+| Product detail + related | 24,531,488 | 37,577 | 0 |
 | Cart offers | 24,518,018 | 114,993 | 0 |
-| Quick-buy product | 13,470 | 13,470 | 13,470 |
-| Mi cuenta (4 favorites) | 24,589,669 | 124,634 | 124,634 |
+| Quick-buy product | 13,470 | 13,470 | 0 |
+| Mi cuenta (4 favorites) | 24,589,669 | 124,633 | 71,650 |
 
-No storefront flow reads the full catalog. The harness still has a reference row that calls the all-pages adapter directly (about 3.0 MB); no storefront caller uses it, and a frontend harness enforces that.
+Detail plus related was 181,443 bytes and 55 SELECTs before the review fixes; it is now 37,577 bytes and 16 SELECTs. Repeat figures apply to server-side reads on a warm instance. Quick-buy and Mi cuenta favorite reads run in the browser in production, where this cache does not apply; budget their uncached figures. The harness's "deployed" reference row calls the all-pages adapter, which no storefront caller uses (enforced by a frontend harness).
 
-Projection (assumed traffic, not measured): one uncached visit through home, a listing, a product and cart offers is about 461 KB, so 5 GB covers about 10,800 such visits per month; 100 per day is about 1.4 GB. Search, filtered listings and product pages are not cached, so crawler traffic is the main remaining risk: about 50,000 uncached listing views would use the whole allowance. Check the Neon transfer trend after cutover.
+Projection (assumed traffic, not measured; decimal GB):
 
-Caching: successful anonymous reads of categories, brands and a finite set of listing keys live for 60 seconds per Next.js server instance. Failures and expired entries are never replayed. Checkout, account and admin reads stay uncached.
+| Scenario | Transfer | Against 5 GB/month |
+| --- | ---: | --- |
+| Fully uncached visit: home, listing, detail, cart offers | about 317 KB | about 15,700 visits |
+| 100 such visits per day | about 0.95 GB/month | about 19% |
+| Compliant crawler, daily: 686 details (25.8 MB) plus about 90 category/brand pages (about 9 MB at the category figure) | about 1.05 GB/month | about 21% |
+| Crawler ignoring `robots.txt`, filtered or search pages (about 100 KB each) | 5 GB per about 49,000 views | exhausts the allowance |
 
-Semantics: facets, price bounds, totals, ordering and items are compared with the previous in-memory implementation on PostgreSQL (`public-catalog-read.parity.spec.ts`, set `PUBLIC_CATALOG_READ_TEST_DATABASE_URL` to a disposable loopback database). Search casing now follows PostgreSQL ICU. Related products come from best-selling category, then brand, listings.
+Remaining risk: the 60-second TTL bounds repeat reads per key and per server instance, not per month. One instance refreshing a single key every minute for 30 days transfers about 5.0 GB for cart offers, 4.4 GB for a category listing, or 2.7 GB for home. Monitor the Neon transfer trend from cutover; a longer TTL (for example 300 seconds, at the cost of staler displayed price and stock) is the next lever. `robots.txt` is advisory and search and filtered listings stay uncached, so edge rate limiting remains the control for hostile traffic.
+
+Caching: successful anonymous reads of categories, brands, product detail, related products, and unsearched, unfiltered listings (all, offers, category, route subcategory, brand; pages 1–5) live for 60 seconds per Next.js server instance, at most 1,000 entries. Failures, 404s, empty scoped listings and expired entries are never stored or replayed. Cart offers reach this cache through `GET /api/catalog/offers`. Checkout, account and admin reads stay uncached, and checkout prices and stock are verified live by the backend.
+
+Limits and crawling: public `limit` above 48 is served as 48 (above 100 is still rejected). `/robots.txt` disallows search, filter, sort and page query strings, checkout, account, admin and `/api/`.
+
+Rollout: deploy the backend before the frontend, because product pages call the new `GET /products/:publicSlug/related`; until then related products show as unavailable.
+
+Semantics: facets, price bounds, totals, ordering and items are compared with the previous in-memory implementation on PostgreSQL (`public-catalog-read.parity.spec.ts`, set `PUBLIC_CATALOG_READ_TEST_DATABASE_URL` to a disposable loopback database). Search casing now follows PostgreSQL ICU. Related products are up to four available products from one query without facets: shared categories (including descendants) first, then the same brand ignoring case, each ordered by best-selling.
 ## Final Implementation Outcome
 
 Pending. Query and caching changes are implemented on a branch; nothing from them is deployed.

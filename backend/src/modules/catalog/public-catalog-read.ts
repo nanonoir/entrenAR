@@ -91,6 +91,51 @@ export async function readPublicProductPage(
   };
 }
 
+export const PUBLIC_RELATED_LIMIT = 4;
+
+export interface PublicRelatedSource {
+  brand: string | null;
+  categoryIds: readonly string[];
+  id: string;
+}
+
+/**
+ * Ids of available related products in one bounded query, without facets or counts.
+ * Products sharing a category (or its descendants) come first, then the same brand; best sellers first.
+ */
+export async function readPublicRelatedIds(
+  db: PublicCatalogSql,
+  categories: readonly PublicCatalogCategory[],
+  source: PublicRelatedSource,
+): Promise<string[]> {
+  const publicIds = categories.map(({ id }) => id);
+  if (publicIds.length === 0) return [];
+  const relatedIds = [...new Set(categories
+    .filter((category) => source.categoryIds.includes(category.id))
+    .flatMap((category) => publicRouteCategoryIds(categories, category.slug) ?? []))];
+  const sameCategory = relatedIds.length === 0
+    ? Prisma.sql`FALSE`
+    : Prisma.sql`EXISTS (
+        SELECT 1 FROM "ProductCategory" related_category
+        WHERE related_category."productId" = p."id"
+          AND related_category."categoryId" IN (${Prisma.join(relatedIds)})
+      )`;
+  const sameBrand = source.brand === null
+    ? Prisma.sql`p."brand" IS NULL`
+    : Prisma.sql`lower(p."brand") = lower(${source.brand})`;
+  const rows = await db.$queryRaw<IdRow[]>(Prisma.sql`
+    SELECT p."id" AS id
+    FROM "Product" p
+    WHERE ${scopeSql(publicIds, null)}
+      AND p."id" <> ${source.id}
+      AND ${availableSql()}
+      AND (${sameCategory} OR ${sameBrand})
+    ORDER BY ${sameCategory} DESC, p."isBestSeller" DESC, p."salesCount" DESC, p."id" ASC
+    LIMIT ${PUBLIC_RELATED_LIMIT}
+  `);
+  return rows.map((row) => row.id);
+}
+
 export async function readPublicBrandDirectory(
   db: PublicCatalogSql,
   categories: readonly PublicCatalogCategory[],
@@ -336,15 +381,19 @@ function searchPredicate(search: string): Prisma.Sql {
   )`;
 }
 
-function orderSql(sort: PublicProductListQuery["sort"]): Prisma.Sql {
-  const availability = Prisma.sql`(EXISTS (
+function availableSql(): Prisma.Sql {
+  return Prisma.sql`EXISTS (
     SELECT 1 FROM "ProductVariant" variant
     WHERE variant."productId" = p."id"
       AND (
         variant."stockMode" = 'INFINITE'
         OR (variant."stockMode" = 'TRACKED' AND variant."quantity" > 0)
       )
-  )) DESC`;
+  )`;
+}
+
+function orderSql(sort: PublicProductListQuery["sort"]): Prisma.Sql {
+  const availability = Prisma.sql`(${availableSql()}) DESC`;
   const id = Prisma.sql`p."id" ASC`;
   if (sort === "price-asc") return Prisma.sql`${availability}, p."price" ASC, ${id}`;
   if (sort === "price-desc") return Prisma.sql`${availability}, p."price" DESC, ${id}`;

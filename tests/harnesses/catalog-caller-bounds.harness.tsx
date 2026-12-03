@@ -48,25 +48,11 @@ async function main() {
 
   const related = await capture(async (url) => {
     if (url.pathname.endsWith("/products/whey")) return json(product("current", "whey"));
-    assert.equal(url.pathname, "/api/v1/products");
-    assert.equal(url.searchParams.get("limit"), "8");
-    assert.equal(url.searchParams.get("page"), "1");
-    assert.equal(url.searchParams.get("sort"), "best-selling");
-    assert.equal(url.searchParams.get("categorySlug"), "proteinas");
-    assert.equal(url.searchParams.get("brandSlug"), null);
-    return json(listing([
-      product("current", "whey"),
-      product("related-a", "related-a"),
-      product("related-b", "related-b"),
-      product("related-c", "related-c"),
-      product("related-d", "related-d"),
-      product("depleted", "depleted", {
-        stock: 0,
-        variants: [{ id: "depleted-v", label: "Default", optionValues: {}, price: 20, stock: 0, stockMode: "limited" }],
-      }),
-    ], 8));
+    assert.equal(url.pathname, "/api/v1/products/whey/related");
+    assert.equal(url.search, "");
+    return json(["related-a", "related-b", "related-c", "related-d"].map((id) => product(id, id)));
   }, () => resolveShopRoute(["productos", "whey"]));
-  assert.deepEqual(related.requests.map((url) => url.pathname), ["/api/v1/products/whey", "/api/v1/products"]);
+  assert.deepEqual(related.requests.map((url) => url.pathname), ["/api/v1/products/whey", "/api/v1/products/whey/related"]);
   assert.equal(related.result.type, "product");
   if (related.result.type !== "product") return;
   assert.equal(related.result.relatedUnavailable, false);

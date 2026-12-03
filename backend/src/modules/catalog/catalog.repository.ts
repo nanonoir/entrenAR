@@ -15,7 +15,7 @@ import {
   type PublicCatalogProductRecord,
 } from "./catalog.mapper";
 import type { PublicProductListQuery } from "./catalog.schemas";
-import { readPublicBrandDirectory, readPublicProductPage } from "./public-catalog-read";
+import { readPublicBrandDirectory, readPublicProductPage, readPublicRelatedIds } from "./public-catalog-read";
 
 export interface CreateCategoryRecord {
   description?: string;
@@ -207,6 +207,22 @@ export class CatalogRepository {
       const read = await readPublicProductPage(transaction, categories, query);
       const products = await this.productsByIds(transaction, read.ids);
       return { ...read, products };
+    });
+  }
+
+  /** `null` when the slug is not a public product. */
+  readPublicRelatedProducts(publicSlug: string) {
+    return this.publicReadSnapshot(async (transaction) => {
+      const categories = toPublicCategories(await this.allCategories(transaction));
+      const product = await transaction.product.findUnique({
+        select: { brand: true, categories: { select: { categoryId: true } }, id: true, visibility: true },
+        where: { publicSlug },
+      });
+      if (!product || product.visibility !== CatalogVisibility.VISIBLE) return null;
+      const categoryIds = product.categories.map((entry) => entry.categoryId);
+      if (!categoryIds.some((id) => categories.some((category) => category.id === id))) return null;
+      const ids = await readPublicRelatedIds(transaction, categories, { brand: product.brand, categoryIds, id: product.id });
+      return this.productsByIds(transaction, ids);
     });
   }
 

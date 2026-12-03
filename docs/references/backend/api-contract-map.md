@@ -56,6 +56,7 @@ Bank transfer checkout creates a pending payment/order intent. Mercado Pago card
 |---|---|---|---|---|---|
 | GET | `/api/v1/categories` | Public | `CategoryListQuery` | `PublicCategory[]` (flat) | — |
 | GET | `/api/v1/products` | Public | `ProductListQuery` (`categorySlug`, `sort`, pagination) | `ProductSummaryPage` | — |
+| GET | `/api/v1/products/:publicSlug/related` | Public | Path parameter | Up to 4 available `ProductDetail` | `NOT_FOUND` |
 | GET | `/api/v1/products/:publicSlug` | Public | Path parameter | `ProductDetail` | `NOT_FOUND` |
 
 ---

@@ -103,6 +103,23 @@ describeParity("public catalog bounded reads match the in-memory oracle on dispo
     await expect(service.publicBrands()).resolves.toEqual(publicBrandDirectory(publicListingScope(products, categories)));
   }, 30_000);
 
+  it("returns bounded, available related products without hidden or current records", async () => {
+    statements.length = 0;
+
+    const related = await service.publicRelatedProducts("a-available-public");
+
+    expect(related.map(({ id }) => id).sort()).toEqual(["d-offer", "h-ena-lower", "n-padded"]);
+    const slugs = related.map(({ slug }) => slug);
+    expect(slugs).not.toContain("a-available-public");
+    for (const excluded of ["b-unavailable", "f-hidden-product", "g-hidden-category", "p-null-qty"]) {
+      expect(slugs).not.toContain(`${excluded}-public`);
+    }
+    for (const item of related) expect(item.categorySlugs).toContain("creatina");
+    expect(statements.filter(({ query }) => /COUNT\(|MIN\(/.test(query))).toHaveLength(0);
+    await expect(service.publicRelatedProducts("f-hidden-product-public")).rejects.toMatchObject({ status: 404 });
+    await expect(service.publicRelatedProducts("missing")).rejects.toMatchObject({ status: 404 });
+  });
+
   it("hydrates only the requested page and does not select catalog media columns", async () => {
     statements.length = 0;
 

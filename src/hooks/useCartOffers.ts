@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { getQuickBuyOfferProducts } from "@/lib/quick-buy-products";
+import { fetchCartOffers } from "@/lib/api/catalog/cart-offers.client";
 import type { CartPreviewItem } from "@/types/cart";
 import type { QuickBuyProduct } from "@/types/product";
 
@@ -41,7 +41,7 @@ export function useCartOffers({
       };
     }
 
-    getQuickBuyOfferProducts(excludedProductIds).then((result) => {
+    fetchCartOffers(excludedProductIds).then((result) => {
       if (active) {
         setOffers(result.products);
         setOffersUnavailable(result.unavailable);

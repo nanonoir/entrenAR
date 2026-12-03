@@ -67,6 +67,12 @@ export class CatalogQueryService {
     return toPublicCatalogProduct(product);
   }
 
+  async publicRelatedProducts(publicSlug: string): Promise<PublicCatalogProduct[]> {
+    const products = await this.catalogRepository.readPublicRelatedProducts(publicSlug);
+    if (!products) throw this.notFound();
+    return products.map(toPublicCatalogProduct);
+  }
+
   async publicProducts(query: PublicProductListQuery): Promise<CatalogPage<PublicCatalogProduct>> {
     const read = await this.catalogRepository.readPublicProductPage(query);
     return {
