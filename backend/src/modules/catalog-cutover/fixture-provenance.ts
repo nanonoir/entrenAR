@@ -2,6 +2,11 @@ import { SHOWCASE_FIXTURE_MANIFEST } from "../showcase-reset/fixtures/showcase-f
 import { CUTOVER_BASIS, CUTOVER_CLASSIFICATION, type AuditEdge, type AuditRow, type CatalogSnapshot, type ClassifiedPopulation, type ForeignKeyEvidence, type OwnerAttestation, type SnapshotRecord } from "./cutover-contracts";
 import { hashCanonical, SNAPSHOT_MODELS } from "./catalog-cutover.repository";
 
+/** Operational guards. Legacy owner-attested cleanup snapshots them and must not delete them. */
+const GUARDED_PRODUCTION_MODELS = new Set([
+  "ScheduledWork", "ShowcaseResetDay", "ShowcaseStockBaseline", "ShowcaseStockBaselineRow",
+]);
+
 const CANDIDATE_MODELS = new Set([
   "Product", "ProductVariant", "ProductImage", "ProductCategory", "WishlistItem", "InventoryHistory",
   "Cart", "CartItem", "CheckoutSession", "CheckoutSessionHistory", "Order", "OrderItem", "OrderPayment",
@@ -101,6 +106,7 @@ export function classifyOwnerAttestedPopulation(
 }
 
 function isCandidate(record: SnapshotRecord, userRoles: ReadonlyMap<string, unknown>): boolean {
+  if (GUARDED_PRODUCTION_MODELS.has(record.model)) return false;
   if (!CANDIDATE_MODELS.has(record.model)) return false;
   if (record.model === "User") return record.row["role"] === "CUSTOMER";
   if (["UserAddress", "RefreshToken", "PasswordResetToken"].includes(record.model)) {
@@ -203,7 +209,7 @@ function extractTypedColumnEdges(
   for (const record of records) append(byModel, record.model, record);
   const ordersByEffect = new Map((byModel.get("Order") ?? []).filter((row) => typeof row.row["inventoryEffectId"] === "string").map((row) => [row.row["inventoryEffectId"] as string, row]));
   for (const record of records) {
-    if (record.model === "OrderItem" || record.model === "PurchaseOrderItem") {
+    if (record.model === "OrderItem" || record.model === "PurchaseOrderItem" || record.model === "ShowcaseStockBaselineRow") {
       addTypedEdge(record, "productId", "Product", record.row["productId"], indexes, blockers, edges);
       addTypedEdge(record, "variantId", "ProductVariant", record.row["variantId"], indexes, blockers, edges);
     }

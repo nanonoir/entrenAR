@@ -2,7 +2,6 @@ import "reflect-metadata";
 import { readFile } from "node:fs/promises";
 import { NestFactory } from "@nestjs/core";
 import type { INestApplicationContext } from "@nestjs/common";
-import { AppModule } from "../../app.module";
 import { loadActiveTaxonomy, validateActiveCategoryArtifact } from "./active-taxonomy";
 import { CatalogTaxonomySyncService } from "./taxonomy";
 import type { CategoryArtifact } from "./taxonomy";
@@ -13,7 +12,7 @@ export async function runCatalogCategorySyncCommand(filePath = process.argv[2]):
   let application: INestApplicationContext | undefined;
   try {
     const input = await loadEditableCategoryArtifact(filePath);
-    application = await NestFactory.createApplicationContext(AppModule, { abortOnError: false, logger: false });
+    application = await createCatalogCommandApplication();
     const result = await application.get(CatalogTaxonomySyncService).sync(input);
     process.stdout.write(`${JSON.stringify({ ok: true, ...result })}\n`);
     return 0;
@@ -50,7 +49,7 @@ export async function runBoundCategorySync(runId: string, root = "scrape-output"
     if (dependencies.sync) {
       if (currentFingerprint() !== confirmedFingerprint) throw new Error("Database target changed before synchronization.");
     } else {
-      application = await NestFactory.createApplicationContext(AppModule, { abortOnError: false, logger: false });
+      application = await createCatalogCommandApplication();
       if (currentFingerprint() !== confirmedFingerprint) throw new Error("Database target changed before synchronization.");
     }
     const result = await (dependencies.sync ?? ((value) => application!.get(CatalogTaxonomySyncService).sync(value)))(input);
@@ -61,4 +60,9 @@ export async function runBoundCategorySync(runId: string, root = "scrape-output"
     await store.recordCategorySyncFailure(runId);
     throw error;
   } finally { await application?.close(); }
+}
+
+async function createCatalogCommandApplication(): Promise<INestApplicationContext> {
+  const { AppModule } = await import("../../app.module");
+  return NestFactory.createApplicationContext(AppModule, { abortOnError: false, logger: false });
 }

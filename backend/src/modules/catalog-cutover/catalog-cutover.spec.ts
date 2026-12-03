@@ -20,6 +20,47 @@ describe("catalog cutover snapshot contract", () => {
     expect(new Set(names).size).toBe(names.length);
   });
 
+  it("preserves scheduler and showcase-reset rows and blocks deleting catalog rows referenced by the stock baseline", () => {
+    const guarded = ["ScheduledWork", "ShowcaseResetDay", "ShowcaseStockBaseline", "ShowcaseStockBaselineRow"];
+    for (const name of guarded) expect(SNAPSHOT_MODELS.some((model) => model.name === name)).toBe(true);
+    expect(SNAPSHOT_MODELS.find(({ name }) => name === "ShowcaseResetDay")?.primaryKey).toEqual(["operationalDate"]);
+    expect(SNAPSHOT_MODELS.find(({ name }) => name === "ShowcaseStockBaselineRow")?.primaryKey).toEqual(["baselineId", "variantId"]);
+
+    const product = record("Product", "product-ref", { id: "p1" });
+    const variant = record("ProductVariant", "variant-ref", { id: "v1", productId: "p1" });
+    const scheduled = record("ScheduledWork", "work-ref", { id: "work-1", kind: "RESET", subjectKey: "showcase" });
+    const day = record("ShowcaseResetDay", "day-ref", { operationalDate: "2026-12-03T00:00:00.000Z" });
+    const baseline = record("ShowcaseStockBaseline", "baseline-ref", { id: "singleton", digest: "seal" });
+    const baselineRow = record("ShowcaseStockBaselineRow", "baseline-row-ref", {
+      baselineId: "singleton", productId: "p1", variantId: "v1", quantity: 4,
+    });
+    const result = classifyOwnerAttestedPopulation(makeSnapshot([product, variant, scheduled, day, baseline, baselineRow], [{
+      constraint: "ShowcaseStockBaselineRow.baselineId",
+      fromModel: "ShowcaseStockBaselineRow",
+      fromFields: ["baselineId"],
+      toModel: "ShowcaseStockBaseline",
+      toFields: ["id"],
+      deleteEffect: "Restrict",
+    }]), {
+      owner: "catalog owner", confirmedAt: "2026-10-01T00:00:00.000Z", statement: "Existing local commercial data is mock.", prdDigest: "f".repeat(64),
+    });
+
+    for (const [target, field] of [[product, "productId"], [variant, "variantId"]] as const) {
+      expect(result.rows.find(({ ref }) => ref === target.ref)).toMatchObject({
+        classification: "mock", blockers: ["OUT_OF_SCOPE_DELETE_EFFECT"],
+      });
+      expect(result.edges).toContainEqual({
+        from: target.ref, to: baselineRow.ref, field, kind: "typed-reference", deleteEffect: "unknown",
+      });
+    }
+    for (const guardedRecord of [scheduled, day, baseline, baselineRow]) {
+      expect(result.rows.find(({ ref }) => ref === guardedRecord.ref)?.classification).toBe("preserved");
+      expect(result.selectors.has(guardedRecord.ref)).toBe(false);
+    }
+    expect(result.rows.find(({ ref }) => ref === baselineRow.ref)?.blockers).toEqual(["OUT_OF_SCOPE_DELETE_EFFECT"]);
+    expect(result.blockers).toEqual(["OUT_OF_SCOPE_DELETE_EFFECT"]);
+  });
+
   it("uses stable 500-row pages and declares composite keys explicitly", () => {
     expect(SNAPSHOT_PAGE_SIZE).toBe(500);
     expect(SNAPSHOT_MODELS.find(({ name }) => name === "ProductCategory")?.primaryKey).toEqual(["productId", "categoryId"]);
