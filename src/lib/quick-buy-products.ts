@@ -1,5 +1,15 @@
-import { getCatalogRepository } from "@/lib/api/catalog/catalog.repository";
+import { CATALOG_LISTING_SORT, getCatalogRepository } from "@/lib/api/catalog/catalog.repository";
 import type { QuickBuyProduct } from "@/types/product";
+
+const OFFER_RESULT_LIMIT = 12;
+const OFFER_CANDIDATE_LIMIT = 24;
+
+export const QUICK_BUY_OFFERS_UNAVAILABLE_MESSAGE = "No pudimos cargar las ofertas sugeridas. Tu carrito y el pago siguen disponibles.";
+
+export type QuickBuyOfferResult = {
+  products: QuickBuyProduct[];
+  unavailable: boolean;
+};
 
 function toQuickBuyProduct(product: QuickBuyProduct): QuickBuyProduct {
   return {
@@ -27,7 +37,7 @@ export async function getQuickBuyProductBySlug(slug: string): Promise<QuickBuyPr
   return toQuickBuyProduct(result.data);
 }
 
-export async function getQuickBuyOfferProducts(excludedProductIds?: string | string[]): Promise<QuickBuyProduct[]> {
+export async function getQuickBuyOfferProducts(excludedProductIds?: string | string[]): Promise<QuickBuyOfferResult> {
   const excludedIds = new Set(
     Array.isArray(excludedProductIds)
       ? excludedProductIds
@@ -36,12 +46,22 @@ export async function getQuickBuyOfferProducts(excludedProductIds?: string | str
         : [],
   );
 
-  const result = await getCatalogRepository().getPublicProducts();
-  const products = result.status === "success" || result.status === "empty" ? result.data : [];
+  const result = await getCatalogRepository().getPublicListing({
+    limit: OFFER_CANDIDATE_LIMIT,
+    offersOnly: true,
+    page: 1,
+    sort: CATALOG_LISTING_SORT.FEATURED,
+  });
+  if (result.status !== "success" && result.status !== "empty") {
+    return { products: [], unavailable: true };
+  }
 
-  return products
-    .filter((product) => !excludedIds.has(product.id))
-    .filter((product) => product.compareAtPrice && product.compareAtPrice > product.price)
-    .slice(0, 12)
-    .map(toQuickBuyProduct);
+  return {
+    products: result.data.items
+      .filter((product) => !excludedIds.has(product.id))
+      .filter((product) => product.compareAtPrice !== undefined && product.compareAtPrice > product.price)
+      .slice(0, OFFER_RESULT_LIMIT)
+      .map(toQuickBuyProduct),
+    unavailable: false,
+  };
 }
