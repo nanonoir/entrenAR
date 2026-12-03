@@ -1,7 +1,8 @@
 /**
  * Builds the read-only storefront snapshot from a frozen, approved catalog run.
  * Emits only the fields the public catalog API already serves (no SKUs, logistics,
- * or run metadata). Usage:
+ * or run metadata). Needs backend dependencies installed (the shared description sanitizer),
+ * so it is excluded from the web type check. Usage:
  *   npx tsx scripts/generate-storefront-snapshot.ts <run-dir> <public-assets-base-url>
  */
 import { readFileSync, writeFileSync } from "node:fs";
