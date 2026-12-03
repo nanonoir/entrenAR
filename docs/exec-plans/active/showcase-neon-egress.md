@@ -118,5 +118,5 @@ Validation: backend `tsc`, build and 298 catalog unit tests passed (18 skipped);
 Pending:
 
 - Deploy `entrenar-api` and `entrenar-web` (no migrations, no environment changes). The data fix is already live.
-- The read-only fallback snapshot `src/lib/api/catalog/storefront-snapshot.json` on `fix/showcase-static-storefront` still holds the injected blocks. Regenerate it with `scripts/generate-storefront-snapshot.ts` after this sanitizer is merged there, before reactivating that fallback.
-- Admin product create/update still stores `description` without this sanitizer, although the product spec requires sanitization before persistence.
+
+Follow-up the same day: admin product create, edit and duplicate apply the same sanitizer (catalog tests: 154 passed, 18 skipped). The read-only fallback snapshot on `fix/showcase-static-storefront` was regenerated from `run-20261203110746049-516d6b0a` (686 products, descriptions with residue 100 to 0, all other fields unchanged).
