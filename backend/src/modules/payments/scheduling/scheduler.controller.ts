@@ -19,7 +19,7 @@ import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { Public } from "../../../common/auth/public.decorator";
 import { ERROR_CODE } from "../../../common/errors/api-error.response";
 import { SHOWCASE_RESET_FAILURE_CATEGORY, SHOWCASE_RESET_OUTCOME, ShowcaseResetReport, type ShowcaseResetReportOutput } from "../../showcase-reset/showcase-reset.report";
-import { PAYMENT_CRON_WORK_BUDGET_MS, emptyFallbackDomainResult, type PaymentCronFallbackResult, type PaymentCronFallbackRunner } from "./payment-cron-fallback.service";
+import { PAYMENT_CRON_TOTAL_BUDGET_MS, PAYMENT_CRON_WORK_BUDGET_MS, emptyFallbackDomainResult, type PaymentCronFallbackResult, type PaymentCronFallbackRunner } from "./payment-cron-fallback.service";
 import type { SchedulerRuntime } from "./scheduler.config";
 import {
   SCHEDULER_CONTROLLER_PATH,
@@ -109,7 +109,7 @@ export class SchedulerController {
    */
   @Get(SCHEDULER_CRON_ROUTE)
   async cron(@Headers("authorization") authorization: unknown): Promise<CronResponse> {
-    const stopAt = performance.now() + PAYMENT_CRON_WORK_BUDGET_MS;
+    const invocationStopAt = performance.now() + PAYMENT_CRON_TOTAL_BUDGET_MS;
     const secret = this.runtime.cronSecret;
     if (!secret) throw this.notFound();
     if (typeof authorization !== "string" || !timingSafeEqual(digest(authorization), digest(`Bearer ${secret}`))) {
@@ -120,7 +120,9 @@ export class SchedulerController {
     // Give reset first use of the invocation; payment delays must not consume its slot.
     const reset = this.runtime.showcaseReset ? await this.runReset(invokedAt) : undefined;
     const recovery = await this.runRecovery();
-    const fallback = this.runtime.paymentFallback ? await this.runFallback(stopAt) : undefined;
+    const fallback = this.runtime.paymentFallback
+      ? await this.runFallback(Math.min(performance.now() + PAYMENT_CRON_WORK_BUDGET_MS, invocationStopAt))
+      : undefined;
     if (recovery.failed || reset?.failed || fallback?.failed) throw this.unavailable();
     return {
       ok: true,

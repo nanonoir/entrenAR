@@ -7,11 +7,15 @@ import { PaymentReconciliationService, type ReconcileOutcome } from "../payment-
 
 /** Per-domain cap for one daily pass; deliberately small so a serverless invocation stays short. */
 export const PAYMENT_CRON_FALLBACK_BATCH = 10;
-const CRON_INVOCATION_BUDGET_MS = 60_000;
-/** Admission deadline, not cancellation: leave 5s outside the work window. */
-export const PAYMENT_CRON_WORK_BUDGET_MS = CRON_INVOCATION_BUDGET_MS - 5_000;
-/** A cron claim is exclusive for the full invocation budget, not just the nominal inbox work margin. */
-export const CRON_INBOX_LEASE_SECONDS = Math.ceil(CRON_INVOCATION_BUDGET_MS / 1_000);
+/** Whole cron invocation, kept well under the 300 s Vercel function limit. */
+export const PAYMENT_CRON_TOTAL_BUDGET_MS = 240_000;
+/**
+ * The fallback's own admission window (not cancellation), counted from after reset and recovery so they cannot
+ * consume it. It covers one worst-case claim in every domain, so none starves another.
+ */
+export const PAYMENT_CRON_WORK_BUDGET_MS = 120_000;
+/** A cron inbox claim outlives its work margin. */
+export const CRON_INBOX_LEASE_SECONDS = 60;
 export const FALLBACK_CLAIM_MARGIN_MS = 2_000;
 const TRANSACTION_MARGIN_MS = MUTATION_GATE_TRANSACTION_TIMEOUT_MS + 2_000; // Includes Prisma's default maxWait.
 const FINISH_MARGIN_MS = 4_000; // Non-transactional lookups and final fenced write.
