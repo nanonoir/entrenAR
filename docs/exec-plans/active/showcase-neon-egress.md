@@ -115,8 +115,17 @@ Untracked stock keeps `Number.MAX_SAFE_INTEGER` in data; selectors, cart additio
 
 Validation: backend `tsc`, build and 298 catalog unit tests passed (18 skipped); root `tsc` and ESLint on changed files passed. `verify:frontend-acceptance` stops at `catalog-fallback.harness.tsx`, also on the unchanged base: the Windows CRLF checkout changes the snapshot hash (the LF-normalized hash matches). The other harnesses passed.
 
-Pending:
+Deployed 2026-12-03 (no migrations, no environment changes):
 
-- Deploy `entrenar-api` and `entrenar-web` (no migrations, no environment changes). The data fix is already live.
+- `entrenar-api` `dpl_EhLH42aMProrRyWE75oa2WWfDBeD` (previous `dpl_BHLNRvAcvmopFMvTNBcB9kKdoB8g`); `entrenar-web` `dpl_1P4jbeDyPfp6arYKHYWsrLCANBcH` (previous `dpl_SPpja3AWS6k7JPf7mVDkoXGK33ZE`).
+- Health live/ready 200, products total 686. `entrenar.shop` home, `/productos` and product pages 200. The `ena-creatina-micronizada-300-grs` page and API detail have no `@import` or injected comments (only React's `<!-- -->` text separators). On the infinite-stock `al-fallo-barras-proteicas-caja-x10-13g-proteina-snack-fit-1w3rq`, "+" stops at 99 and is then disabled. Sandbox checkout reached step 3 with the Mercado Pago card form; nothing was paid.
+- Unsigned webhook POST 401; unauthenticated cron GET 401 (no mitigation challenge this time).
+- Firewall: within the one-hour Hobby log window, the only 429s were two app-level admin-login limits from an operator PowerShell client (14:42Z). No catalog 429s, so no sign that storefront server fetches are hitting "Rate limit public catalog API".
+
+Order `EN-20261203-1785C4B0` (resolved 14:41:31Z): order `CANCELLED`, attempt `CANCELLED` (`unknown_outcome_resolved_by_admin`), payment `PENDING` with no active attempt or retry window. That is expected: `cancelUncreated` changes the order and attempt but never the payment status, because nothing was charged. Its only line is an `INFINITE` variant, and `incrementStockForItems` skips untracked targets, so no stock was held and no compensation was written (0 `InventoryHistory` rows for the order and variant). The earlier note that the order held one unit was wrong.
+
+Neon compute (read at 15:07Z): 0.97 CU-hrs, 41.5 MB transfer, 44.38 MB storage (12:03Z: 0.08 CU-hrs, 106.65 kB). Operations show no suspend from 11:38:33Z to 14:58:01Z. The cause was the `RECONCILE` scheduled work for the UNKNOWN attempt (generation 53, `lastError: unresolved`), published on demand to QStash; there are no QStash schedules and the Vercel cron is daily. Each unresolved read reschedules after `SCHEDULED_RECONCILE_FAILURE_DELAY_MS` = 5 min (`payment-scheduled-work.handlers.ts`), and every run queries the database (about 850 ms). That matches Neon's 5-minute scale-to-zero, so the compute never idled. The loop ended with the resolution; the last call, at 14:42:45Z (49 ms), was a stale ack. When idle, the compute suspends. At 0.25 CU always-on, a stuck attempt costs about 6 CU-hrs/day (about 180/month, over the Free plan's 100). With no stuck work, usage tracks real traffic.
+
+Proposed fix (not applied): back off exponentially for `unresolved`/`failed` reconcile and `blocked` expiry retries (for example 5, 15, 60 minutes, capped at 6 hours), with every delay comfortably above 5 minutes. Once the attempt is old enough for admin resolution, raise attention and stop automatic polling, or poll daily.
 
 Follow-up the same day: admin product create, edit and duplicate apply the same sanitizer (catalog tests: 154 passed, 18 skipped). The read-only fallback snapshot on `fix/showcase-static-storefront` was regenerated from `run-20261203110746049-516d6b0a` (686 products, descriptions with residue 100 to 0, all other fields unchanged).
