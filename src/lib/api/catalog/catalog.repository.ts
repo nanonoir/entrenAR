@@ -83,6 +83,7 @@ export interface CatalogRepository {
   getInventoryHistory(productId: string): Promise<CatalogReadResult<CatalogInventoryHistoryEntry[]>>;
   getPublicCategories(): Promise<CatalogReadResult<CategoryNavItem[]>>;
   getPublicProductBySlug(slug: string): Promise<CatalogReadResult<ProductDetail | null>>;
+  getPublicRelatedProducts(slug: string): Promise<CatalogReadResult<ProductDetail[]>>;
   getPublicProducts(): Promise<CatalogReadResult<ProductDetail[]>>;
   getPublicListing(query: CatalogListingQuery): Promise<CatalogReadResult<CatalogListingPage>>;
   getPublicBrands(): Promise<CatalogReadResult<CatalogListingFacet[]>>;

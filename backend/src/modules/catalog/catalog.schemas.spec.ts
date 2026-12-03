@@ -38,7 +38,7 @@ describe("catalog product schemas", () => {
   it("validates and deduplicates public listing filters", () => {
     expect(publicProductListQuerySchema.parse({ brandSlugs: "ena,star-nutrition,ena", limit: "100" })).toMatchObject({
       brandSlugs: ["ena", "star-nutrition"],
-      limit: 100,
+      limit: 48,
     });
     expect(publicProductListQuerySchema.safeParse({ limit: 101 }).success).toBe(false);
     expect(publicProductListQuerySchema.safeParse({ minPrice: 20, maxPrice: 10 }).success).toBe(false);

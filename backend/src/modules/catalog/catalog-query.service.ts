@@ -3,21 +3,18 @@ import { Injectable, NotFoundException } from "@nestjs/common";
 import { ERROR_CODE } from "../../common/errors/api-error.response";
 import { CatalogVisibility } from "../../generated/prisma/enums";
 import {
-  isCatalogProductAvailable,
   toAdminCatalogProduct,
   toAdminCategoryTree,
   toPublicCatalogProduct,
   toPublicCategories,
   type AdminCatalogCategory,
   type AdminCatalogProduct,
-  type CatalogProduct,
   type PublicCatalogCategory,
   type PublicCatalogProduct,
 } from "./catalog.mapper";
-import { CATALOG_ADMIN_PRODUCT_SORT, CATALOG_PUBLIC_PRODUCT_SORT } from "./catalog.constants";
+import { CATALOG_ADMIN_PRODUCT_SORT } from "./catalog.constants";
 import { CatalogRepository } from "./catalog.repository";
 import type { AdminProductListQuery, PublicProductListQuery } from "./catalog.schemas";
-import { filterPublicListing, publicBrandDirectory, publicListingMetadata, publicListingScope } from "./public-listing";
 import type { PublicListingMetadata } from "./public-listing";
 
 export interface CatalogPage<T> {
@@ -58,11 +55,7 @@ export class CatalogQueryService {
   }
 
   async publicBrands() {
-    const [products, categories] = await Promise.all([
-      this.catalogRepository.allProductsWithClient(),
-      this.catalogRepository.allCategoriesWithClient(),
-    ]);
-    return publicBrandDirectory(publicListingScope(products, toPublicCategories(categories)));
+    return this.catalogRepository.readPublicBrandDirectory();
   }
 
   async publicProduct(publicSlug: string): Promise<PublicCatalogProduct> {
@@ -74,18 +67,23 @@ export class CatalogQueryService {
     return toPublicCatalogProduct(product);
   }
 
+  async publicRelatedProducts(publicSlug: string): Promise<PublicCatalogProduct[]> {
+    const products = await this.catalogRepository.readPublicRelatedProducts(publicSlug);
+    if (!products) throw this.notFound();
+    return products.map(toPublicCatalogProduct);
+  }
+
   async publicProducts(query: PublicProductListQuery): Promise<CatalogPage<PublicCatalogProduct>> {
-    const [products, categories] = await Promise.all([
-      this.catalogRepository.allProductsWithClient(),
-      this.catalogRepository.allCategoriesWithClient(),
-    ]);
-    const publicCategories = toPublicCategories(categories);
-    const routeScope = publicListingScope(products, publicCategories, query.categorySlug, query.brandSlug);
-    const metadata = publicListingMetadata(routeScope, publicCategories, query.categorySlug);
-    const filtered = filterPublicListing(routeScope, query, publicCategories);
-    filtered.sort((left, right) => this.comparePublicProducts(left, right, query.sort));
-    const mapped = filtered.map(toPublicCatalogProduct);
-    return { ...page(mapped, query.page, query.limit), ...metadata };
+    const read = await this.catalogRepository.readPublicProductPage(query);
+    return {
+      items: read.products.map(toPublicCatalogProduct),
+      limit: query.limit,
+      page: query.page,
+      total: read.total,
+      totalPages: Math.ceil(read.total / query.limit),
+      facets: read.metadata.facets,
+      priceBounds: read.metadata.priceBounds,
+    };
   }
 
   private compareAdminProducts(
@@ -97,26 +95,6 @@ export class CatalogQueryService {
     if (sort === CATALOG_ADMIN_PRODUCT_SORT.PRICE_DESC) return right.salePrice - left.salePrice || left.id.localeCompare(right.id);
     if (sort === CATALOG_ADMIN_PRODUCT_SORT.NEWEST) return right.createdAt.localeCompare(left.createdAt) || left.id.localeCompare(right.id);
     return left.manualOrder - right.manualOrder || left.id.localeCompare(right.id);
-  }
-
-  private comparePublicProducts(
-    left: CatalogProduct,
-    right: CatalogProduct,
-    sort: PublicProductListQuery["sort"],
-  ): number {
-    const availability = Number(isCatalogProductAvailable(right)) - Number(isCatalogProductAvailable(left));
-    if (availability !== 0) return availability;
-    const leftPrice = Number(left.price);
-    const rightPrice = Number(right.price);
-    if (sort === CATALOG_PUBLIC_PRODUCT_SORT.PRICE_ASC) return leftPrice - rightPrice || left.id.localeCompare(right.id);
-    if (sort === CATALOG_PUBLIC_PRODUCT_SORT.PRICE_DESC) return rightPrice - leftPrice || left.id.localeCompare(right.id);
-    if (sort === CATALOG_PUBLIC_PRODUCT_SORT.NEWEST) return right.createdAt.getTime() - left.createdAt.getTime() || left.id.localeCompare(right.id);
-    if (sort === CATALOG_PUBLIC_PRODUCT_SORT.BEST_SELLING) {
-      return Number(right.isBestSeller) - Number(left.isBestSeller)
-        || right.salesCount - left.salesCount
-        || left.id.localeCompare(right.id);
-    }
-    return Number(right.isFeatured) - Number(left.isFeatured) || left.manualOrder - right.manualOrder || left.id.localeCompare(right.id);
   }
 
   private isPublicProduct(

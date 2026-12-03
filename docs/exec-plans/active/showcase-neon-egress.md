@@ -79,9 +79,10 @@ Not recovered: orders, payments and other activity created in the old production
 - [x] Prepare an independent homepage mitigation (`d5eaba8`): one 12-item best-selling listing request and a scoped unavailable state that omits quick buy when the request fails. Lint, TypeScript and the focused rendered outage regression passed. The existing backend still materializes the full catalog for this one request; do not conflate reduced request count with a bounded database query.
 - [x] Verify the Vercel candidate `dpl_W478qnmB5BbUgksEQVs7FxiLWzuT` before aliasing it. After promotion, both `entrenar.shop` and `www.entrenar.shop` returned HTTP 200, retaining the homepage and showing the featured-products unavailable message. API readiness still returned 503; the approved read-only browse fallback and live recovery remain separate.
 - [x] Promote the approved read-only catalog fallback from `521bbaf` (`dpl_59Nb2f1szZPrhJkcXDqrUUY59V95`). Candidate and public checks passed: homepage links to the fallback, listing pages show 24 products, detail and empty search render, a sampled approved R2 image returns 200, and fallback product pages have no stock, variants or purchase controls. Node 22 harness and production build passed. Live API readiness is still 503.
-- [ ] Implement bounded public queries and caching.
-- [x] Prepare the isolated production database `EntrenAR-prod` (see above); not connected to any deployment.
-- [ ] Validate and cut over to the isolated production database; monitor transfer and verify scheduled recovery.
+- [x] Implement bounded public queries and caching on `fix/catalog-query-egress`. Results below.
+- [x] Prepare the isolated production database `EntrenAR-prod` (see above).
+- [x] Cut over to the isolated production database `EntrenAR-prod` (2026-12-03, commit `f9812ca`). Evidence under "Cutover".
+- [ ] Monitor transfer and verify scheduled recovery; resolve the UNKNOWN attempt on `EN-20261203-1785C4B0`.
 
 ## Validation
 
@@ -102,6 +103,53 @@ Not recovered: orders, payments and other activity created in the old production
   | Mi cuenta (4 favorites) | 8 | 66 | 24,589,669 |
   | Total | 35 | 249 | 108,687,973 |
 
+## Query egress results (step 2 + 3)
+
+Harness: `tests/egress/measure-db-egress.ts` from `chore/egress-measurement`, same synthetic catalog (686 products), disposable PostgreSQL 16, PostgreSQL protocol bytes without TLS. Before = `26e173d`, 2026-12-03.
+
+| Flow | Before DB→API | After, uncached | After, repeat visit |
+| --- | ---: | ---: | ---: |
+| Home | 3,502,574 | 62,783 | 0 |
+| Home as deployed (`a0524b6`, all-pages fan-out) | 24,522,288 | replaced by Home | |
+| Category listing | 3,507,892 | 101,535 | 0 |
+| Brand directory | 3,502,574 | 8,725 | 0 |
+| Product detail + related | 24,531,488 | 37,577 | 0 |
+| Cart offers | 24,518,018 | 114,993 | 0 |
+| Quick-buy product | 13,470 | 13,470 | 0 |
+| Mi cuenta (4 favorites) | 24,589,669 | 124,633 | 71,650 |
+
+Detail plus related was 181,443 bytes and 55 SELECTs before the review fixes; it is now 37,577 bytes and 16 SELECTs. Repeat figures apply to server-side reads on a warm instance. Quick-buy and Mi cuenta favorite reads run in the browser in production, where this cache does not apply; budget their uncached figures. The harness's "deployed" reference row calls the all-pages adapter, which no storefront caller uses (enforced by a frontend harness).
+
+Projection (assumed traffic, not measured; decimal GB):
+
+| Scenario | Transfer | Against 5 GB/month |
+| --- | ---: | --- |
+| Fully uncached visit: home, listing, detail, cart offers | about 317 KB | about 15,700 visits |
+| 100 such visits per day | about 0.95 GB/month | about 19% |
+| Compliant crawler, daily: 686 details (25.8 MB) plus about 90 category/brand pages (about 9 MB at the category figure) | about 1.05 GB/month | about 21% |
+| Crawler ignoring `robots.txt`, filtered or search pages (about 100 KB each) | 5 GB per about 49,000 views | exhausts the allowance |
+
+Remaining risk: the 300-second TTL (raised from 60 seconds before cutover, accepting up to five minutes of staler displayed price and stock) bounds repeat reads per key and per server instance, not per month. One instance refreshing a single key every five minutes for 30 days transfers about 1.0 GB for cart offers, 0.9 GB for a category listing, or 0.5 GB for home. Monitor the Neon transfer trend from cutover. `robots.txt` is advisory and search and filtered listings stay uncached, so edge rate limiting remains the control for hostile traffic.
+
+Caching: successful anonymous reads of categories, brands, product detail, related products, and unsearched, unfiltered listings (all, offers, category, route subcategory, brand; pages 1–5) live for 300 seconds per Next.js server instance, at most 1,000 entries. Failures, 404s, empty scoped listings and expired entries are never stored or replayed. Cart offers reach this cache through `GET /api/catalog/offers`. Checkout, account and admin reads stay uncached, and checkout prices and stock are verified live by the backend.
+
+Limits and crawling: public `limit` above 48 is served as 48 (above 100 is still rejected). `/robots.txt` disallows search, filter, sort and page query strings, checkout, account, admin and `/api/`.
+
+Rollout: deploy the backend before the frontend, because product pages call the new `GET /products/:publicSlug/related`; until then related products show as unavailable.
+
+Semantics: facets, price bounds, totals, ordering and items are compared with the previous in-memory implementation on PostgreSQL (`public-catalog-read.parity.spec.ts`, set `PUBLIC_CATALOG_READ_TEST_DATABASE_URL` to a disposable loopback database). Search casing now follows PostgreSQL ICU. Related products are up to four available products from one query without facets: shared categories (including descendants) first, then the same brand ignoring case, each ordered by best-selling.
+## Cutover (2026-12-03)
+
+Deployed commit `f9812ca` from `fix/catalog-query-egress`. No pending migrations (`prisma migrate status`: 22 applied, up to date), so the runtime-role scripts were not rerun.
+
+- Neon `EntrenAR-prod` (`curly-firefly-05708638`): production compute autoscaling capped at 0.25 ↔ 0.25 CU.
+- `entrenar-api` Production: `DATABASE_URL` set to the `entrenar_runtime` pooled URL; `SHOWCASE_BASELINE_DB_FINGERPRINT` and `SHOWCASE_BASELINE_SHA256` set; `OWNER_ADMIN_EMAIL` and `DEMO_ADMIN_EMAILS` present. Deployment `dpl_BHLNRvAcvmopFMvTNBcB9kKdoB8g` (previous `dpl_FRbjuxW1Tsj5frMut6NU8uAdxPoA`). `/api/v1/health/live`, `/ready` and `/health` (database up) returned 200. Products total 686, `/products/:slug/related` returned 200 with 4 items, an R2 image returned 200 `image/webp`, anonymous admin routes 401, owner and demo admin logins 200 with an authorized probe, unsigned webhook 401.
+- `entrenar-web` Production: `NEXT_PUBLIC_CATALOG_SOURCE` removed. Deployment `dpl_SPpja3AWS6k7JPf7mVDkoXGK33ZE` (previous, read-only fallback: `dpl_C57d4wF6MRb7WQcsRYMpC1GrsgUv`). `entrenar.shop`, `www.entrenar.shop`, `/productos`, a product page with related products, `/robots.txt` and `/api/catalog/offers` returned 200, and purchase controls are present.
+- Sandbox purchase `EN-20261203-BF03D9BD`: approved; order `CONFIRMED`, payment `PAID`, ARS 21,999. Signed webhook returned 200 at 12:02:03Z. QStash had 22 messages for the day, with no retry storm.
+- Earlier attempt `EN-20261203-1785C4B0` (11:50Z): payment create returned `provider_transient` and the attempt is `UNKNOWN`. A Mercado Pago search by external reference returns no order, so nothing was charged. Reconciliation keeps polling (about every 30 seconds via QStash), and the order holds one unit of stock until expiry or admin resolution.
+- Neon transfer reading at 2026-12-03T12:03:19Z: 106.65 kB network transfer, 0.08 CU-hrs, 34.39 MB storage.
+
 ## Final Implementation Outcome
 
-Pending. Diagnosis and planning only; no production changes made.
+Cut over to `EntrenAR-prod` with bounded catalog queries and a 300-second public read cache. Monitoring of transfer and scheduled recovery remains open.
+- 2026-12-03T14:41Z: Resolved stuck order EN-20261203-1785C4B0 via owner `POST /admin/sales/:id/payment/resolve-unknown` (provider re-check found no order): attempt 1 CANCELLED, order CANCELLED, unresolvedReconciliation=false; stock-ledger entry and post-resolution log cadence still pending verification (admin login rate-limited).

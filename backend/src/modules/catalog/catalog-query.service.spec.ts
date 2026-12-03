@@ -1,9 +1,10 @@
 import { NotFoundException } from "@nestjs/common";
 import { CatalogVisibility, StockMode } from "../../generated/prisma/enums";
 import { CATALOG_PUBLIC_PRODUCT_SORT } from "./catalog.constants";
-import type { CatalogProduct } from "./catalog.mapper";
+import { toPublicCategories, type CatalogProduct } from "./catalog.mapper";
 import { CatalogQueryService } from "./catalog-query.service";
-import { publicProductListQuerySchema } from "./catalog.schemas";
+import { publicProductListQuerySchema, type PublicProductListQuery } from "./catalog.schemas";
+import { buildPublicProductPage, publicBrandDirectory, publicListingScope } from "./public-listing";
 
 function record(index: number): CatalogProduct {
   const category = { id: "creatina", name: "Creatina", parentId: null, slug: "creatina", sortOrder: 0, visibility: CatalogVisibility.VISIBLE };
@@ -44,10 +45,17 @@ function record(index: number): CatalogProduct {
 }
 
 function service(products: CatalogProduct[] = Array.from({ length: 21 }, (_, index) => record(index))) {
+  const categoryRecords = [record(0).categories[0]!.category];
+  const categories = toPublicCategories(categoryRecords);
   const repository = {
-    allCategoriesWithClient: async () => [record(0).categories[0]!.category],
-    allProductsWithClient: async () => products,
+    allCategoriesWithClient: async () => categoryRecords,
+    allProductsWithClient: jest.fn(async () => products),
     productByPublicSlugWithClient: async (slug: string) => products.find(({ publicSlug }) => publicSlug === slug) ?? null,
+    readPublicBrandDirectory: async () => publicBrandDirectory(publicListingScope(products, categories)),
+    readPublicProductPage: async (query: PublicProductListQuery) => {
+      const read = buildPublicProductPage(products, categories, query);
+      return { ...read, products: read.ids.map((id) => products.find((candidate) => candidate.id === id)!) };
+    },
   };
   return new CatalogQueryService(repository as never);
 }
@@ -110,10 +118,30 @@ describe("public catalog queries", () => {
 
     const failure = new Error("catalog unavailable");
     const broken = new CatalogQueryService({
-      allCategoriesWithClient: async () => { throw failure; },
-      allProductsWithClient: async () => [],
+      readPublicProductPage: async () => { throw failure; },
     } as never);
     await expect(broken.publicProducts(publicProductListQuerySchema.parse({}))).rejects.toBe(failure);
+  });
+
+  it("reads a bounded public page instead of every catalog product", async () => {
+    const products = [record(0), record(1)];
+    const allProductsWithClient = jest.fn(async () => products);
+    const readPublicProductPage = jest.fn(async (query: PublicProductListQuery) => {
+      const categories = toPublicCategories([record(0).categories[0]!.category]);
+      const read = buildPublicProductPage(products, categories, query);
+      return { ...read, products: [products[0]!] };
+    });
+    const queries = new CatalogQueryService({
+      allProductsWithClient,
+      readPublicProductPage,
+    } as never);
+
+    const page = await queries.publicProducts(publicProductListQuerySchema.parse({ limit: 1 }));
+
+    expect(allProductsWithClient).not.toHaveBeenCalled();
+    expect(readPublicProductPage).toHaveBeenCalledTimes(1);
+    expect(page.items.map(({ id }) => id)).toEqual(["product-0"]);
+    expect(page.total).toBe(2);
   });
 
   it("applies offer filters and stable sort, and resolves detail by public slug only", async () => {

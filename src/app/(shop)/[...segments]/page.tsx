@@ -64,9 +64,15 @@ export default async function CatchAllShopPage({ params, searchParams }: CatchAl
           <ProductDetailCard product={product} />
           <section className="mt-12">
             <h2 className="mb-5 font-heading text-5xl leading-none">PRODUCTOS RELACIONADOS</h2>
-            <QuickBuyController>
-              <ProductGrid products={related} />
-            </QuickBuyController>
+            {route.relatedUnavailable ? (
+              <p className="text-sm text-text-muted" role="status">
+                No pudimos cargar los productos relacionados. Volvé a intentar en unos minutos.
+              </p>
+            ) : (
+              <QuickBuyController>
+                <ProductGrid products={related} />
+              </QuickBuyController>
+            )}
           </section>
         </Container>
       </>

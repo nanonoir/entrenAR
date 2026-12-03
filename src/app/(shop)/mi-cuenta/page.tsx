@@ -1,6 +1,5 @@
 import { AccountDashboard } from "@/components/shop/account/AccountDashboard";
 import { getAccountRepository } from "@/lib/api/account/account.repository";
-import { getCatalogRepository } from "@/lib/api/catalog/catalog.repository";
 import type { AccountOrder } from "@/types/account";
 
 async function loadInitialAccountOrders(): Promise<AccountOrder[]> {
@@ -13,13 +12,7 @@ async function loadInitialAccountOrders(): Promise<AccountOrder[]> {
 }
 
 export default async function AccountPage() {
-  const [orders, productsResult] = await Promise.all([
-    loadInitialAccountOrders(),
-    getCatalogRepository().getPublicProducts(),
-  ]);
-  const products = productsResult.status === "success" || productsResult.status === "empty"
-    ? productsResult.data
-    : [];
+  const orders = await loadInitialAccountOrders();
 
-  return <AccountDashboard orders={orders} products={products} />;
+  return <AccountDashboard orders={orders} />;
 }

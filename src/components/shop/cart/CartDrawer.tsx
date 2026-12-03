@@ -11,6 +11,7 @@ import { CartSuggestedProducts } from "@/components/shop/cart/shared/CartSuggest
 import { OfferProductSubModal } from "@/components/shop/quick-buy/OfferProductSubModal";
 import { useCartOffers } from "@/hooks/useCartOffers";
 import { useCartTotals } from "@/hooks/useCartTotals";
+import { QUICK_BUY_OFFERS_UNAVAILABLE_MESSAGE } from "@/lib/quick-buy-products";
 import { formatCurrency } from "@/lib/pricing";
 import { checkoutRoutes } from "@/lib/routes";
 import { useCartStore } from "@/stores/cart-store";
@@ -34,6 +35,7 @@ export function CartDrawer() {
     handleDecrementOffer,
     handleIncrementOffer,
     offers,
+    offersUnavailable,
     setConfiguringOffer,
   } = useCartOffers({
     addItem,
@@ -96,9 +98,12 @@ export function CartDrawer() {
               </div>
             </div>
             <div className="shrink-0 border-t border-border p-4">
-              {offers.length > 0 ? (
+              {offers.length > 0 || offersUnavailable ? (
                 <section className="mb-4 hidden sm:block">
                   <h3 className="mb-3 font-subtitle text-sm font-bold uppercase text-text">Productos sugeridos</h3>
+                  {offersUnavailable ? (
+                    <p className="mb-3 text-sm text-text-muted" role="status">{QUICK_BUY_OFFERS_UNAVAILABLE_MESSAGE}</p>
+                  ) : null}
                   <CartSuggestedProducts
                     ariaLabel="Productos sugeridos para tu carrito"
                     contentClassName="-mx-4 px-4 lg:px-12"
