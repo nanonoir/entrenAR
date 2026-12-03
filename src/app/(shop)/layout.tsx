@@ -1,3 +1,4 @@
+import { ReadOnlyStoreNotice } from "@/components/shop/ReadOnlyStoreNotice";
 import { CartDrawer } from "@/components/shop/cart/CartDrawer";
 import { AccountDrawer } from "@/components/shop/account/AccountDrawer";
 import { CategoriesBar } from "@/components/shop/layout/CategoriesBar";
@@ -20,6 +21,7 @@ export default function ShopLayout({
   return (
     <>
       <ShopRouteScrollTop />
+      <ReadOnlyStoreNotice />
       <TopPromoBar messages={promoMessages} />
       <div className="sticky top-0 z-40 shadow-sm">
         <Navbar />

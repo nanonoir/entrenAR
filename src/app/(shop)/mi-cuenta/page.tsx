@@ -1,6 +1,7 @@
 import { AccountDashboard } from "@/components/shop/account/AccountDashboard";
 import { getAccountRepository } from "@/lib/api/account/account.repository";
 import { getCatalogRepository } from "@/lib/api/catalog/catalog.repository";
+import { isStorefrontReadOnly } from "@/lib/storefront-mode";
 import type { AccountOrder } from "@/types/account";
 
 async function loadInitialAccountOrders(): Promise<AccountOrder[]> {
@@ -13,6 +14,9 @@ async function loadInitialAccountOrders(): Promise<AccountOrder[]> {
 }
 
 export default async function AccountPage() {
+  // Accounts need the live backend; do not embed the whole snapshot in this page.
+  if (isStorefrontReadOnly()) return <AccountDashboard orders={[]} products={[]} />;
+
   const [orders, productsResult] = await Promise.all([
     loadInitialAccountOrders(),
     getCatalogRepository().getPublicProducts(),

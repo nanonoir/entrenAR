@@ -1,4 +1,5 @@
 import { checkoutApiConfig } from "@/lib/api/config";
+import { isStorefrontReadOnly } from "@/lib/storefront-mode";
 import {
   clearAccountAccessToken,
   getAccountAccessToken,
@@ -110,6 +111,8 @@ export class FetchCheckoutApiClient implements CheckoutApiClient {
   }
 
   async request<T>(path: string, options: CheckoutApiRequestOptions = {}): Promise<T> {
+    if (isStorefrontReadOnly()) throw unavailableError();
+
     const response = await this.execute(path, options);
     const includeAuthorization = options.includeAuthorization !== false;
 

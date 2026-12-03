@@ -11,6 +11,7 @@ import { useProductVariantSelection } from "@/hooks/useProductVariantSelection";
 import { toCartPreviewItem } from "@/lib/cart-items";
 import { hasFreeShipping } from "@/lib/free-shipping";
 import { formatCurrency, getDiscountPercentage } from "@/lib/pricing";
+import { isStorefrontReadOnly, PURCHASES_DISABLED_MESSAGE } from "@/lib/storefront-mode";
 import { useCartStore } from "@/stores/cart-store";
 import { useUIStore } from "@/stores/ui-store";
 import type { ProductDetail } from "@/types/product";
@@ -41,6 +42,7 @@ export function ProductDetailCard({ product }: ProductDetailCardProps) {
   } = useProductVariantSelection(product);
   const discountPercentage = getDiscountPercentage(price, compareAtPrice);
   const qualifiesForFreeShipping = hasFreeShipping(price);
+  const readOnly = isStorefrontReadOnly();
 
   function handleAddToCart() {
     if (!selectedVariant || outOfStock) {
@@ -122,10 +124,11 @@ export function ProductDetailCard({ product }: ProductDetailCardProps) {
             onChange={setQuantity}
             value={quantity}
           />
-          <Button disabled={outOfStock} onClick={handleAddToCart} size="lg">
+          <Button disabled={readOnly || outOfStock} onClick={handleAddToCart} size="lg">
             <ShoppingCart aria-hidden size={20} />
             Agregar al carrito
           </Button>
+          {readOnly ? <p className="w-full text-sm font-semibold text-text-muted">{PURCHASES_DISABLED_MESSAGE}</p> : null}
         </div>
         </div>
       </section>

@@ -13,6 +13,7 @@ import { useCartOffers } from "@/hooks/useCartOffers";
 import { useCartTotals } from "@/hooks/useCartTotals";
 import { formatCurrency } from "@/lib/pricing";
 import { checkoutRoutes } from "@/lib/routes";
+import { isStorefrontReadOnly, PURCHASES_DISABLED_MESSAGE } from "@/lib/storefront-mode";
 import { useCartStore } from "@/stores/cart-store";
 import { useUIStore } from "@/stores/ui-store";
 
@@ -121,9 +122,13 @@ export function CartDrawer() {
                 <span className="font-subtitle text-sm font-semibold uppercase">Total</span>
                 <PriceDisplay price={subtotal} />
               </div>
-              <LinkButton className="mt-4 w-full" href={checkoutRoutes.cart} onClick={handleNavigationClick} size="lg">
-                Iniciar Pago
-              </LinkButton>
+              {isStorefrontReadOnly() ? (
+                <p className="mt-4 text-center text-sm font-semibold text-text-muted">{PURCHASES_DISABLED_MESSAGE}</p>
+              ) : (
+                <LinkButton className="mt-4 w-full" href={checkoutRoutes.cart} onClick={handleNavigationClick} size="lg">
+                  Iniciar Pago
+                </LinkButton>
+              )}
             </div>
           </div>
         )}

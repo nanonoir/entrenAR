@@ -9,6 +9,7 @@ import {
   type CartStoreSetter,
 } from "@/stores/cart-checkout.actions";
 import type { CheckoutCompletion, CheckoutQuote } from "@/lib/api/checkout/checkout.repository";
+import { isStorefrontReadOnly } from "@/lib/storefront-mode";
 import { clearCheckoutDraft } from "@/lib/checkout-draft";
 import {
   CHECKOUT_ASYNC_STATUS,
@@ -56,7 +57,7 @@ export const useCartStore = create<CartState>()(
       activeUserEmail: null,
       items: [],
       addItem: (item) =>
-        updateCartItems(set, (state) => {
+        isStorefrontReadOnly() ? undefined : updateCartItems(set, (state) => {
           const existing = state.items.find((cartItem) =>
             sameCartItem(cartItem, item.productId, item.variantId),
           );

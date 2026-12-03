@@ -22,6 +22,7 @@ const HARNESS_PATHS = [
   "tests/harnesses/product-card.harness.tsx",
   "tests/harnesses/home-catalog-outage.harness.tsx",
   "tests/harnesses/catalog-fallback.harness.tsx",
+  "tests/harnesses/storefront-snapshot.harness.ts",
   "tests/harnesses/admin-mock-boundary.harness.ts",
   "tests/harnesses/shop-mock-boundary.harness.ts",
   "tests/harnesses/prd2-catalog-routes.harness.ts",
