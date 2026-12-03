@@ -88,6 +88,19 @@ Not recovered: orders, payments and other activity created in the old production
 - Run focused catalog repository/service tests against PostgreSQL and the frontend acceptance harness. Compare visibility, availability, search, sort ties, totals, facets, price bounds and empty results against the current public contract.
 - With the same fixture and bounded request sequence, measure database-to-API transfer and query counts before/after for home, listing, detail, cart offers and account. Require no full-catalog materialization on these request paths and no database reads on a warm public cache hit. Report actual reduction and projected transfer with headroom before cutover.
 - Simulate dependency unavailability outside production: browse remains usable or shows a scoped message; login and checkout never use static data as live authority. Test Sandbox payment, signature handling, stock validation, and automatic recovery/reset after restoring the live database.
+- Egress harness (`npx tsx tests/egress/measure-db-egress.ts`, see `tests/egress/README.md`), baseline before query fixes at `26e173d`, 2026-12-03, synthetic catalog of production size on disposable PostgreSQL 16. PostgreSQL protocol bytes without TLS; repeat visits with the Next server runtime were the same within a few kB, because no read cache exists at this commit.
+
+  | Flow | API requests | SELECTs | DB→API bytes |
+  | --- | ---: | ---: | ---: |
+  | Home (current page) | 1 | 7 | 3,502,574 |
+  | Home (deployed `a0524b6`, 7-page fan-out) | 7 | 49 | 24,522,288 |
+  | Category listing | 2 | 8 | 3,507,892 |
+  | Brand directory | 1 | 7 | 3,502,574 |
+  | Product detail + related | 8 | 56 | 24,531,488 |
+  | Cart offers | 7 | 49 | 24,518,018 |
+  | Quick-buy product | 1 | 7 | 13,470 |
+  | Mi cuenta (4 favorites) | 8 | 66 | 24,589,669 |
+  | Total | 35 | 249 | 108,687,973 |
 
 ## Final Implementation Outcome
 
