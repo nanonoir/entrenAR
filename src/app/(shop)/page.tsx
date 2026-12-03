@@ -5,16 +5,18 @@ import { HomeCategoryCard } from "@/components/shop/home/HomeCategoryCard";
 import { HorizontalProductScroller } from "@/components/shop/products/HorizontalProductScroller";
 import { ProductCard } from "@/components/shop/products/ProductCard";
 import { QuickBuyController } from "@/components/shop/quick-buy/QuickBuyController";
-import { catalogData, getCatalogRepository } from "@/lib/api/catalog/catalog.repository";
+import { CATALOG_LISTING_SORT, getCatalogRepository } from "@/lib/api/catalog/catalog.repository";
 import { getHeroBanners, getHomeCategoryCards } from "@/lib/data/home";
 import { selectBestSellers } from "@/lib/product-discovery";
 
 export default async function HomePage() {
   const homeCategoryCards = getHomeCategoryCards();
-  const productsResult = await getCatalogRepository().getPublicProducts();
-  if (productsResult.status === "error") throw new Error(productsResult.error.message);
-  if (productsResult.status === "loading") throw new Error("El catálogo todavía se está cargando.");
-  const bestSellerProducts = selectBestSellers(catalogData(productsResult, []));
+  const productsResult = await getCatalogRepository().getPublicListing({
+    limit: 12,
+    sort: CATALOG_LISTING_SORT.BEST_SELLING,
+  });
+  const catalogUnavailable = productsResult.status === "error" || productsResult.status === "loading";
+  const bestSellerProducts = "data" in productsResult ? selectBestSellers(productsResult.data.items) : [];
   const heroBanners = getHeroBanners();
 
   return (
@@ -43,19 +45,25 @@ export default async function HomePage() {
               {"LOS M\u00c1S VENDIDOS:"}
             </h2>
           </div>
-          <QuickBuyController>
-            <HorizontalProductScroller ariaLabel="Los mas vendidos">
-              {bestSellerProducts.map((product) => (
-                <div
-                  className="flex min-w-[calc((100%_-_1rem)/2)] sm:min-w-[240px] lg:min-w-[220px] xl:min-w-[240px]"
-                  key={product.id}
-                  role="listitem"
-                >
-                  <ProductCard density="compactMobile" product={product} />
-                </div>
-              ))}
-            </HorizontalProductScroller>
-          </QuickBuyController>
+          {catalogUnavailable ? (
+            <p className="text-sm text-text-muted">
+              No pudimos cargar los productos destacados. Volvé a intentar en unos minutos.
+            </p>
+          ) : (
+            <QuickBuyController>
+              <HorizontalProductScroller ariaLabel="Los mas vendidos">
+                {bestSellerProducts.map((product) => (
+                  <div
+                    className="flex min-w-[calc((100%_-_1rem)/2)] sm:min-w-[240px] lg:min-w-[220px] xl:min-w-[240px]"
+                    key={product.id}
+                    role="listitem"
+                  >
+                    <ProductCard density="compactMobile" product={product} />
+                  </div>
+                ))}
+              </HorizontalProductScroller>
+            </QuickBuyController>
+          )}
         </Container>
       </section>
 
