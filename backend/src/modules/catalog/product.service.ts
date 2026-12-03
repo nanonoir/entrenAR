@@ -17,6 +17,7 @@ import {
   type VariantCombinationInput,
   type VariantPropertyInput,
 } from "./catalog.schemas";
+import { sanitizeDescription } from "./description-sanitizer";
 
 interface PreparedVariant {
   attributes: Record<string, string>;
@@ -73,7 +74,7 @@ export class ProductService {
         ...(source.brand ? { brand: source.brand } : {}),
         categoryIds: source.categories.map((entry) => entry.categoryId),
         ...(source.compareAtPrice ? { compareAtPrice: moneyNumber(source.compareAtPrice) } : {}),
-        description: source.description ?? "Catalog product duplicate.",
+        description: sanitizeDescription(source.description ?? "") || "Catalog product duplicate.",
         ...(source.heightCm ? { heightCm: source.heightCm } : {}),
         highlightSections: jsonValue(source.highlightSections),
         isBestSeller: source.isBestSeller,
