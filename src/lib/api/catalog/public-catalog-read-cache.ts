@@ -29,7 +29,7 @@ export const PUBLIC_CATALOG_READ_CACHE_POLICY = {
   maxEntries: 1000,
   maxPage: 5,
   sorts: ["best-selling", "featured", "newest", "price-asc", "price-desc"],
-  ttlSeconds: 60,
+  ttlSeconds: 300,
 } as const;
 
 const CACHE_KEY_VERSION = "public-catalog-read:v1";

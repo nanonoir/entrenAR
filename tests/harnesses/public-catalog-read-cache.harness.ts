@@ -31,7 +31,7 @@ async function main(): Promise<void> {
 
 function assertPolicy(): void {
   const { sorts, ttlSeconds } = PUBLIC_CATALOG_READ_CACHE_POLICY;
-  assert.equal(ttlSeconds, 60);
+  assert.equal(ttlSeconds, 300);
   assert.deepEqual([...sorts].sort(), Object.values(CATALOG_LISTING_SORT).sort());
 
   assert.equal(decidePublicCatalogReadCache("/categories").cache, true);
