@@ -11,6 +11,7 @@ import {
 import type { CheckoutCompletion, CheckoutQuote } from "@/lib/api/checkout/checkout.repository";
 import { getMaxPurchaseQuantity } from "@/lib/cart-quantity";
 import { clearCheckoutDraft } from "@/lib/checkout-draft";
+import { isStorefrontReadOnly } from "@/lib/storefront-mode";
 import {
   CHECKOUT_ASYNC_STATUS,
   type CheckoutCompletionOptions,
@@ -57,12 +58,15 @@ export const useCartStore = create<CartState>()(
       activeUserEmail: null,
       items: [],
       addItem: (item) =>
-        updateCartItems(set, (state) => {
+        isStorefrontReadOnly() ? undefined : updateCartItems(set, (state) => {
           const existing = state.items.find((cartItem) =>
             sameCartItem(cartItem, item.productId, item.variantId),
           );
 
-          if (!existing) return [...state.items, item];
+          if (!existing) return [...state.items, {
+            ...item,
+            quantity: Math.min(getMaxPurchaseQuantity(item.stock), item.quantity),
+          }];
 
           return state.items.map((cartItem) =>
             sameCartItem(cartItem, item.productId, item.variantId)

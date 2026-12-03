@@ -1,4 +1,5 @@
 import { getQuickBuyOfferCandidates } from "@/lib/quick-buy-products";
+import { isStorefrontReadOnly } from "@/lib/storefront-mode";
 
 export const dynamic = "force-dynamic";
 
@@ -7,7 +8,9 @@ export const dynamic = "force-dynamic";
  * Checkout prices and stock are verified live by the backend.
  */
 export async function GET(): Promise<Response> {
-  const offers = await getQuickBuyOfferCandidates();
+  const offers = isStorefrontReadOnly()
+    ? { products: [], unavailable: false }
+    : await getQuickBuyOfferCandidates();
   return Response.json(offers, {
     headers: { "Cache-Control": "no-store" },
     status: offers.unavailable ? 503 : 200,
